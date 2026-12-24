@@ -2,8 +2,8 @@ name: Elminha Tracker Bot
 
 on:
   schedule:
-    # يعمل مرتين يومياً: 08:00 و 18:00 بتوقيت الجزائر (UTC+1)
-    - cron: "0 7,17 * * *"
+    # يعمل 4 مرات يومياً 24/7 في السحابة مجاناً: 08:00، 13:00، 18:00، 22:00 بتوقيت الجزائر (UTC+1)
+    - cron: "0 7,12,17,21 * * *"
   workflow_dispatch:
     inputs:
       test_telegram:
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       send_existing:
-        description: "فحص وإرسال المنشورات السابقة المطابقة (الاستدراك)"
+        description: "إعادة فحص وإرسال المنشورات السابقة المطابقة (تجاهل seen_ids)"
         required: false
         type: boolean
         default: false
@@ -29,6 +29,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: elminha-tracker
+  cancel-in-progress: false
 
 jobs:
   check-pages:
@@ -52,6 +56,7 @@ jobs:
           TELEGRAM_CHAT_ID: "@Elminha_Tracker"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           POSTS_PER_PAGE: ${{ inputs.posts_per_page || '3' }}
+          LOOKBACK_DAYS: "2"
           ONLY_MONTH: ${{ inputs.only_month || '' }}
           TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
           SEND_EXISTING: ${{ inputs.send_existing || 'false' }}

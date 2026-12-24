@@ -3,7 +3,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -291,7 +291,7 @@ def analyze_with_gemini(
         )
         for attempt in range(2):
             try:
-                resp = requests.post(url, headers=headers, json=body, timeout=45)
+                resp = requests.post(url, headers=headers, json=body, timeout=60)
                 if resp.status_code in (429, 503):
                     time.sleep(2 ** (attempt + 1))
                     continue
@@ -355,9 +355,14 @@ def main() -> int:
     only_month = os.getenv("ONLY_MONTH", "").strip()
 
     try:
-        results_per_page = max(1, min(50, int(os.getenv("POSTS_PER_PAGE", "3"))))
+        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "3"))))
     except ValueError:
         results_per_page = 3
+
+    try:
+        lookback_days = max(0, int(os.getenv("LOOKBACK_DAYS", "2")))
+    except ValueError:
+        lookback_days = 2
 
     test_telegram = env_bool("TEST_TELEGRAM", False)
     seed_first_run = env_bool("SEED_FIRST_RUN", True)
@@ -389,10 +394,18 @@ def main() -> int:
     seen_set = set(state["seen_ids"])
     sent_set = set(state["sent_ids"])
 
-    published_after = f"{only_month}-01" if re.fullmatch(r"\d{4}-\d{2}", only_month) else ""
+    if re.fullmatch(r"\d{4}-\d{2}", only_month):
+        published_after = f"{only_month}-01"
+    elif state["initialized"] and not send_existing and lookback_days > 0:
+        published_after = (
+            datetime.now(timezone.utc) - timedelta(days=lookback_days)
+        ).strftime("%Y-%m-%d")
+    else:
+        published_after = ""
 
     print(
         f"Fetching latest {results_per_page} posts for {len(pages)} page(s)"
+        + (f" (since={published_after})" if published_after else "")
         + (f" (month={only_month})" if only_month else "")
         + "..."
     )
