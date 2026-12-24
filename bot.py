@@ -1,4 +1,3 @@
-import html
 import json
 import os
 import re
@@ -25,6 +24,8 @@ SCHOLARSHIP_KEYWORDS = (
     "منح",
     "المنحة",
     "المنح",
+    "مخلفات",
+    "بورس",
     "bourse",
     "bourses",
     "scholarship",
@@ -81,27 +82,35 @@ def load_pages() -> list[str]:
 
 def load_state() -> dict[str, Any]:
     if not STATE_FILE.exists():
-        return {"initialized": False, "seen_ids": []}
+        return {"initialized": False, "seen_ids": [], "sent_ids": []}
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         seen_ids = data.get("seen_ids", [])
+        sent_ids = data.get("sent_ids", [])
         if not isinstance(seen_ids, list):
             seen_ids = []
+        if not isinstance(sent_ids, list):
+            sent_ids = []
         return {
             "initialized": bool(data.get("initialized", False)),
             "seen_ids": [str(x) for x in seen_ids],
+            "sent_ids": [str(x) for x in sent_ids],
         }
     except (json.JSONDecodeError, OSError):
-        return {"initialized": False, "seen_ids": []}
+        return {"initialized": False, "seen_ids": [], "sent_ids": []}
 
 
 def save_state(state: dict[str, Any]) -> None:
     seen_ids = state.get("seen_ids", [])
+    sent_ids = state.get("sent_ids", [])
     if len(seen_ids) > MAX_SEEN_IDS:
         seen_ids = seen_ids[-MAX_SEEN_IDS:]
+    if len(sent_ids) > MAX_SEEN_IDS:
+        sent_ids = sent_ids[-MAX_SEEN_IDS:]
     payload = {
         "initialized": bool(state.get("initialized", False)),
         "seen_ids": seen_ids,
+        "sent_ids": sent_ids,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     tmp_path = STATE_FILE.with_suffix(".tmp")
@@ -112,15 +121,14 @@ def save_state(state: dict[str, Any]) -> None:
     tmp_path.replace(STATE_FILE)
 
 
-def send_telegram_message(bot_token: str, chat_id: str, text_html: str) -> None:
+def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     resp = requests.post(
         url,
         json={
             "chat_id": chat_id,
-            "text": text_html,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": False,
+            "text": text,
+            "disable_web_page_preview": True,
         },
         timeout=30,
     )
@@ -138,30 +146,35 @@ def fetch_posts_from_apify(
     pages: list[str],
     results_per_page: int,
     actor_id: str = DEFAULT_ACTOR_ID,
+    published_after: str = "",
 ) -> list[dict[str, Any]]:
     actor_path = actor_id.replace("/", "~")
     url = f"https://api.apify.com/v2/acts/{actor_path}/run-sync-get-dataset-items"
     headers = {"Authorization": f"Bearer {apify_token}"}
 
-    payload_with_flag: dict[str, Any] = {
+    payload: dict[str, Any] = {
         "pages": pages,
         "resultsPerPage": results_per_page,
         "includePageDetails": False,
     }
+    if published_after:
+        payload["postsPublishedAfter"] = published_after
+
     resp = requests.post(
         url,
         headers=headers,
-        json=payload_with_flag,
+        json=payload,
         timeout=240,
     )
 
     # Retry without includePageDetails if the Actor rejects unknown properties.
     if resp.status_code == 400 and "includePageDetails" in resp.text:
         print("Retrying Apify request without includePageDetails...", flush=True)
+        payload.pop("includePageDetails", None)
         resp = requests.post(
             url,
             headers=headers,
-            json={"pages": pages, "resultsPerPage": results_per_page},
+            json=payload,
             timeout=240,
         )
 
@@ -216,29 +229,50 @@ def parse_json_object(raw_text: str) -> dict[str, Any] | None:
             return None
 
 
+def clean_alert_text(raw: str) -> str:
+    """Strip URLs, extra blank lines, and duplicate leading alert emojis."""
+    text = re.sub(r"https?://\S+", "", raw).strip()
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return ""
+    lines[0] = re.sub(r"^[\s🚨]+", "", lines[0]).strip()
+    lines = [line for line in lines if line]
+    return "\n".join(lines).strip()
+
+
+def format_alert_message(alert_text: str) -> str:
+    cleaned = clean_alert_text(alert_text)
+    if not cleaned:
+        return ""
+    return f"🚨 {cleaned}"
+
+
 def analyze_with_gemini(
     api_key: str,
     post_text: str,
-    page_name: str,
     created_at: str,
-) -> dict[str, Any] | None:
+) -> list[str] | None:
     today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     prompt = (
-        "أنت مساعد ذكي لمراقبة أخبار المنح الجامعية (خصوصاً في الجزائر).\n"
+        "أنت محرر تنبيهات قناة تيليغرام لأخبار المنح الجامعية في الجزائر.\n"
         f"تاريخ اليوم: {today_utc}\n"
-        f"اسم الصفحة: {page_name or 'غير معروف'}\n"
         f"تاريخ نشر المنشور: {created_at or 'غير معروف'}\n\n"
         "نص المنشور:\n"
-        f"{post_text[:3000]}\n\n"
+        f"{post_text[:4000]}\n\n"
         "المطلوب: أجب بصيغة JSON فقط بهذا الشكل:\n"
-        '{"is_scholarship": true أو false, "summary": "جملة عربية قصيرة وواضحة جداً"}\n'
-        "القواعد:\n"
-        "- اجعل is_scholarship=true فقط إذا كان المنشور يخبر عن موعد صدور/صب/فتح تسجيل/تمديد/نتائج منحة جامعية أو بورس.\n"
-        "- تجاهل الإعلانات العامة، المنشورات غير المرتبطة بالمنح، التهاني، والأسئلة بدون معلومة.\n"
-        "- إذا كان is_scholarship=true، اكتب summary في جملة واحدة مباشرة وواضحة (بحد أقصى 20 كلمة)، "
-        'مثال: "ستتوفر منحة غرداية غداً" أو "تم صب المنحة الجامعية لجامعة الجزائر".\n'
-        "- إذا استعمل المنشور كلمات مثل «غداً» أو «اليوم»، تأكد من مطابقتها مع تاريخ نشر المنشور وتاريخ اليوم.\n"
-        "- إذا كان is_scholarship=false، اترك summary فارغاً."
+        '{"alerts": ["السطر الأول للتنبيه", ...]}\n\n'
+        "أمثلة على الأسلوب المطلوب بالضبط:\n"
+        '{"alerts": ["الطارف : تم صب منحة ديسمبر بتاريخ 22/12/2026"]}\n'
+        '{"alerts": ["طلبة عاصمة وسط : تم صب منحة ديسمبر ✅\\nالمخلفات قريبا..."]}\n\n'
+        "القواعد الصارمة:\n"
+        "- إذا لم يكن المنشور عن صدور/صب/تاريخ/مخلفات/تسجيل/نتائج منحة جامعية، أرجع: {\"alerts\": []}\n"
+        "- تجاهل التهاني، الإعلانات التجارية، النكت، الأخبار العامة، والأسئلة بدون معلومة.\n"
+        "- إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
+        "- ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
+        "- اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
+        "- لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
+        "- اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى."
     )
 
     body = {
@@ -274,38 +308,42 @@ def analyze_with_gemini(
                 parts = (candidates[0].get("content") or {}).get("parts") or []
                 text_out = "".join(str(p.get("text") or "") for p in parts).strip()
                 parsed = parse_json_object(text_out)
-                if parsed is not None and "is_scholarship" in parsed:
-                    return {
-                        "is_scholarship": bool(parsed["is_scholarship"]),
-                        "summary": str(parsed.get("summary") or "").strip(),
-                    }
+                if parsed is None:
+                    continue
+                if "alerts" in parsed and isinstance(parsed["alerts"], list):
+                    cleaned = [
+                        clean_alert_text(str(item))
+                        for item in parsed["alerts"]
+                        if str(item).strip()
+                    ]
+                    return [item for item in cleaned if item]
+                if "is_scholarship" in parsed:
+                    if bool(parsed["is_scholarship"]) and str(parsed.get("summary") or "").strip():
+                        item = clean_alert_text(str(parsed["summary"]))
+                        return [item] if item else []
+                    return []
             except requests.RequestException as exc:
                 print(f"Gemini {model} request error: {exc}", flush=True)
                 time.sleep(2)
     return None
 
 
-def analyze_with_keywords(post_text: str) -> dict[str, Any]:
+def analyze_with_keywords(post_text: str) -> list[str]:
     lowered = post_text.lower()
-    matched = [kw for kw in SCHOLARSHIP_KEYWORDS if kw.lower() in lowered]
-    if not matched:
-        return {"is_scholarship": False, "summary": ""}
-    snippet = " ".join(post_text.split())
+    if not any(kw.lower() in lowered for kw in SCHOLARSHIP_KEYWORDS):
+        return []
+    snippet = clean_alert_text(post_text)
+    if not snippet:
+        return []
     if len(snippet) > 220:
         snippet = snippet[:217].rstrip() + "..."
-    return {"is_scholarship": True, "summary": snippet}
+    return [snippet]
 
 
-def format_alert_message(summary: str, page_name: str, post_url: str, created_at: str) -> str:
-    lines = [f"🎓 <b>{html.escape(summary)}</b>", ""]
-    if page_name:
-        lines.append(f"📌 الصفحة: {html.escape(page_name)}")
-    if created_at:
-        lines.append(f"🕒 النشر: {html.escape(created_at[:16].replace('T', ' '))}")
-    if post_url:
-        safe_url = html.escape(post_url, quote=True)
-        lines.append(f'🔗 <a href="{safe_url}">عرض المنشور الأصلي</a>')
-    return "\n".join(lines)
+def matches_month(created_at: str, only_month: str) -> bool:
+    if not only_month:
+        return True
+    return created_at.startswith(only_month)
 
 
 def main() -> int:
@@ -314,9 +352,10 @@ def main() -> int:
     apify_token = os.getenv("APIFY_TOKEN", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     actor_id = os.getenv("APIFY_ACTOR_ID", DEFAULT_ACTOR_ID).strip() or DEFAULT_ACTOR_ID
+    only_month = os.getenv("ONLY_MONTH", "").strip()
 
     try:
-        results_per_page = max(1, min(10, int(os.getenv("POSTS_PER_PAGE", "3"))))
+        results_per_page = max(1, min(50, int(os.getenv("POSTS_PER_PAGE", "3"))))
     except ValueError:
         results_per_page = 3
 
@@ -330,7 +369,7 @@ def main() -> int:
 
     if test_telegram:
         msg = (
-            "✅ <b>تجربة ناجحة!</b>\n\n"
+            "✅ تجربة ناجحة!\n\n"
             "البوت متصل بالقناة وجاهز لمراقبة أخبار المنح الجامعية."
         )
         send_telegram_message(telegram_token, chat_id, msg)
@@ -348,13 +387,21 @@ def main() -> int:
 
     state = load_state()
     seen_set = set(state["seen_ids"])
+    sent_set = set(state["sent_ids"])
 
-    print(f"Fetching latest {results_per_page} posts for {len(pages)} page(s)...")
+    published_after = f"{only_month}-01" if re.fullmatch(r"\d{4}-\d{2}", only_month) else ""
+
+    print(
+        f"Fetching latest {results_per_page} posts for {len(pages)} page(s)"
+        + (f" (month={only_month})" if only_month else "")
+        + "..."
+    )
     posts = fetch_posts_from_apify(
         apify_token=apify_token,
         pages=pages,
         results_per_page=results_per_page,
         actor_id=actor_id,
+        published_after=published_after,
     )
     print(f"Fetched {len(posts)} post row(s) from Apify.")
 
@@ -375,51 +422,62 @@ def main() -> int:
         return 0
 
     alerts_sent = 0
-    new_posts = 0
+    posts_checked = 0
 
     for post in posts:
         post_id = extract_post_id(post)
-        if not post_id or post_id in seen_set:
+        if not post_id:
             continue
 
-        new_posts += 1
-        post_text = extract_post_text(post)
-        page_name = str(post.get("authorName") or post.get("source") or "").strip()
-        post_url = str(post.get("url") or "").strip()
+        # In normal mode skip anything already seen.
+        # In backfill/send_existing mode only skip posts we already sent alerts for.
+        if send_existing:
+            if post_id in sent_set:
+                continue
+        elif post_id in seen_set:
+            continue
+
         created_at = str(post.get("createdAt") or "").strip()
+        if not matches_month(created_at, only_month):
+            continue
+
+        posts_checked += 1
+        post_text = extract_post_text(post)
 
         if post_text:
-            result = None
+            alerts = None
             if gemini_key:
-                result = analyze_with_gemini(gemini_key, post_text, page_name, created_at)
-            if result is None:
-                result = analyze_with_keywords(post_text)
+                alerts = analyze_with_gemini(gemini_key, post_text, created_at)
+            if alerts is None:
+                alerts = analyze_with_keywords(post_text)
 
-            if result["is_scholarship"] and result["summary"]:
-                message = format_alert_message(
-                    summary=result["summary"],
-                    page_name=page_name,
-                    post_url=post_url,
-                    created_at=created_at,
-                )
-                send_telegram_message(telegram_token, chat_id, message)
-                alerts_sent += 1
-                print(f"Alert sent for post {post_id}: {result['summary']}")
+            if alerts:
+                for alert_text in alerts:
+                    message = format_alert_message(alert_text)
+                    if not message:
+                        continue
+                    send_telegram_message(telegram_token, chat_id, message)
+                    alerts_sent += 1
+                    print(f"Alert sent for post {post_id}: {message}")
+                    time.sleep(1.0)
+                if post_id not in sent_set:
+                    sent_set.add(post_id)
+                    state["sent_ids"].append(post_id)
             else:
-                print(f"Skipped non-scholarship post {post_id}.")
+                print(f"Skipped non-scholarship post {post_id} ({created_at[:10]}).")
         else:
             print(f"Skipped post {post_id} (empty text).")
 
-        # Mark as seen only after processing/sending succeeded so transient errors retry next run.
-        seen_set.add(post_id)
-        state["seen_ids"].append(post_id)
+        if post_id not in seen_set:
+            seen_set.add(post_id)
+            state["seen_ids"].append(post_id)
         save_state(state)
 
     if not state["initialized"]:
         state["initialized"] = True
     save_state(state)
 
-    print(f"Done. New posts checked: {new_posts}, alerts sent: {alerts_sent}.")
+    print(f"Done. Posts checked: {posts_checked}, alerts sent: {alerts_sent}.")
     return 0
 
 
