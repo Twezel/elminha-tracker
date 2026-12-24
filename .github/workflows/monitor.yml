@@ -26,6 +26,11 @@ on:
         required: false
         type: string
         default: ""
+      debug_dump:
+        description: "فحص وتشخيص فقط في السجل (بدون إرسال أو تعديل الحالة)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -60,10 +65,11 @@ jobs:
           ONLY_MONTH: ${{ inputs.only_month || '' }}
           TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
           SEND_EXISTING: ${{ inputs.send_existing || 'false' }}
+          DEBUG_DUMP: ${{ inputs.debug_dump || 'false' }}
         run: python bot.py
 
       - name: Save updated state
-        if: ${{ inputs.test_telegram != true }}
+        if: ${{ inputs.test_telegram != true && inputs.debug_dump != true }}
         run: |
           if git diff --quiet state.json; then
             echo "No state changes."

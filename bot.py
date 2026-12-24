@@ -367,8 +367,9 @@ def main() -> int:
     test_telegram = env_bool("TEST_TELEGRAM", False)
     seed_first_run = env_bool("SEED_FIRST_RUN", True)
     send_existing = env_bool("SEND_EXISTING", False)
+    debug_dump = env_bool("DEBUG_DUMP", False)
 
-    if not telegram_token:
+    if not telegram_token and not debug_dump:
         print("ERROR: TELEGRAM_BOT_TOKEN is missing.", file=sys.stderr)
         return 1
 
@@ -420,6 +421,17 @@ def main() -> int:
 
     # Process oldest-first so alerts arrive in chronological order.
     posts.sort(key=lambda p: str(p.get("createdAt") or ""))
+
+    if debug_dump:
+        for idx, post in enumerate(posts, start=1):
+            pid = extract_post_id(post)
+            created = str(post.get("createdAt") or "")[:16]
+            text = " ".join(extract_post_text(post).split())
+            media = post.get("media") if isinstance(post.get("media"), list) else []
+            m_types = ",".join(str(m.get("type") or "?") for m in media if isinstance(m, dict))
+            status = "SENT" if pid in sent_set else ("SEEN" if pid in seen_set else "NEW")
+            print(f"[{idx:02d}] {status} | {pid} | {created} | media={len(media)}({m_types}) | {text[:220]}", flush=True)
+        return 0
 
     if not state["initialized"] and seed_first_run and not send_existing:
         added = 0
