@@ -1,0 +1,60 @@
+name: Elminha Tracker Bot
+
+on:
+  schedule:
+    # يعمل مرتين يومياً: 08:00 و 18:00 بتوقيت الجزائر (UTC+1)
+    - cron: "0 7,17 * * *"
+  workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: "إرسال رسالة تجريبية فقط للقناة (بدون استهلاك رصيد Apify)"
+        required: false
+        type: boolean
+        default: false
+      send_existing:
+        description: "إرسال آخر المنشورات حتى لو كان أول تشغيل"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-pages:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run scholarship monitor
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: "@Elminha_Tracker"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          POSTS_PER_PAGE: "3"
+          TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
+          SEND_EXISTING: ${{ inputs.send_existing || 'false' }}
+        run: python bot.py
+
+      - name: Save updated state
+        if: ${{ inputs.test_telegram != true }}
+        run: |
+          if git diff --quiet state.json; then
+            echo "No state changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -m "chore: update seen posts state"
+          git push
