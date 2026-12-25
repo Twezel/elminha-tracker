@@ -22,7 +22,7 @@ MAX_IMAGES_PER_POST = 2
 SHORT_TEXT_VISION_THRESHOLD = 80
 DEFAULT_ACTOR_ID = "laptime~facebook-posts-scraper"
 DEFAULT_CHAT_ID = "@Elminha_Tracker"
-GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash")
+GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 ALGERIA_TZ = timezone(timedelta(hours=1))
 
 MONTH_NAMES: dict[int, tuple[str, ...]] = {
