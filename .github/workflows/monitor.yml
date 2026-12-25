@@ -71,7 +71,7 @@ jobs:
           APIFY_ACTOR_ID: "laptime~facebook-posts-scraper"
           APIFY_ONLY_NEW: "true"
           POSTS_PER_PAGE: ${{ inputs.posts_per_page || '5' }}
-          MAX_ITEMS_PER_RUN: "120"
+          MAX_ITEMS_PER_RUN: "250"
           LOOKBACK_DAYS: "2"
           ONLY_MONTH: ${{ inputs.only_month || '' }}
           PAGES_OVERRIDE: ${{ inputs.pages_override || '' }}

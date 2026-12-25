@@ -770,9 +770,9 @@ def main() -> int:
         lookback_days = 2
 
     try:
-        max_items = max(1, min(500, int(os.getenv("MAX_ITEMS_PER_RUN", "120"))))
+        max_items = max(1, min(500, int(os.getenv("MAX_ITEMS_PER_RUN", "250"))))
     except ValueError:
-        max_items = 120
+        max_items = 250
 
     test_telegram = env_bool("TEST_TELEGRAM", False)
     seed_first_run = env_bool("SEED_FIRST_RUN", True)
