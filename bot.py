@@ -392,9 +392,8 @@ def analyze_with_gemini(
     accepted_names = " / ".join(MONTH_NAMES[target_month])
 
     prompt = (
-        "أنت محرر تنبيهات قناة تيليغرام لأخبار المنح الجامعية في الجزائر.\n"
+        "أنت محرر تنبيهات قناة تيليغرام لأخبار صب المنح الجامعية في الجزائر.\n"
         f"تاريخ اليوم: {today_dz}\n"
-        f"الشهر المستهدف حالياً: {month_label} {target_year} ({accepted_names})\n"
         f"تاريخ نشر المنشور: {created_at or 'غير معروف'}\n\n"
         "نص المنشور:\n"
         f"{post_text[:4000]}\n\n"
@@ -404,17 +403,14 @@ def analyze_with_gemini(
         f'{{"alerts": ["الطارف : تم صب منحة {month_label} بتاريخ 22/{target_month:02d}/{target_year}"]}}\n'
         f'{{"alerts": ["طلبة عاصمة وسط : تم صب منحة {month_label} ✅\\nالمخلفات قريبا..."]}}\n\n'
         "القواعد الصارمة:\n"
-        f"1. **شرط الشهر الحالي (مهم جداً):** أرسل التنبيه فقط إذا كان الخبر عن **منحة شهر {month_label} {target_year}** "
-        f"(أو منحة {month_label} مع المخلفات، أو منحة عامة نُشرت هذا الشهر بدون تحديد شهر قديم).\n"
-        f"2. **تجاهل الأشهر السابقة:** إذا كان المنشور يخص فقط أشهراً سابقة (مثلاً أكتوبر أو نوفمبر وحدهما دون ذكر {month_label})، "
-        "أرجع: {\"alerts\": []}\n"
-        "3. **شرط صب المنحة فقط:** أرسل التنبيه فقط إذا كان الخبر يتعلق مباشرة بـ **صب المنحة الجامعية** أو **المخلفات** أو **تاريخ/موعد الصب** في ولاية أو جامعة أو مديرية خدمات جامعية. أي منشور آخر أرجع: {\"alerts\": []}\n"
-        "4. تجاهل تماماً: الإطعام الجامعي، الإقامة، النقل، الامتحانات، البكالوريا، المقترحات البرلمانية، الأخبار الوزارية العامة، الآراء، التهاني، الإعلانات، النكت، والأسئلة بدون معلومة مؤكدة عن الصب.\n"
-        "5. إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
-        "6. ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
-        "7. اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
-        "8. لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
-        "9. اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى."
+        "1. **شرط صب المنحة فقط:** أرسل التنبيه فقط إذا كان الخبر يتعلق مباشرة بـ **صب المنحة الجامعية** أو **المخلفات** أو **تاريخ/موعد الصب** في ولاية أو جامعة أو مديرية خدمات جامعية — بغض النظر عن شهر المنحة المذكور (سواء كان منحة نوفمبر أو ديسمبر أو غيرها أو المخلفات). أي منشور آخر أرجع: {\"alerts\": []}\n"
+        "2. تجاهل تماماً: الإطعام الجامعي، الإقامة، النقل، الامتحانات، البكالوريا، المقترحات البرلمانية، الأخبار الوزارية العامة، الآراء، التهاني، الإعلانات، النكت، والأسئلة بدون معلومة مؤكدة عن الصب.\n"
+        "3. احتفظ باسم شهر المنحة كما ورد في المنشور بالضبط (مثلاً منحة نوفمبر أو منحة ديسمبر).\n"
+        "4. إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
+        "5. ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
+        "6. اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
+        "7. لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
+        "8. اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى."
     )
 
     body = {
@@ -482,18 +478,6 @@ def analyze_with_keywords(post_text: str, target_month: int) -> list[str]:
     if not any(kw.lower() in lowered for kw in SCHOLARSHIP_KEYWORDS):
         return []
     if not any(kw.lower() in lowered for kw in DISBURSEMENT_KEYWORDS):
-        return []
-
-    target_names = MONTH_NAMES[target_month]
-    mentions_target = any(_mentions_month_name(lowered, name) for name in target_names)
-    mentions_other = any(
-        _mentions_month_name(lowered, name)
-        for m, names in MONTH_NAMES.items()
-        if m != target_month
-        for name in names
-    )
-    # Skip posts that mention only previous/other months without the current month.
-    if mentions_other and not mentions_target:
         return []
 
     snippet = clean_alert_text(post_text)
@@ -663,6 +647,8 @@ def main() -> int:
 
         if post_text:
             if gemini_key:
+                if posts_checked > 1:
+                    time.sleep(1.0)
                 alerts = analyze_with_gemini(
                     gemini_key, post_text, created_at, target_year, target_month
                 )
@@ -690,7 +676,7 @@ def main() -> int:
             else:
                 print(
                     f"Skipped post {post_id} ({created_at[:10]}): "
-                    f"not {ALGERIAN_MONTH_DISPLAY[target_month]} scholarship."
+                    "not scholarship disbursement."
                 )
         else:
             print(f"Skipped post {post_id} (empty text).")
