@@ -312,25 +312,40 @@ def save_state(state: dict[str, Any]) -> None:
 
 def send_telegram_message(bot_token: str, chat_id: str, text: str) -> int | None:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    resp = requests.post(
-        url,
-        json={
-            "chat_id": chat_id,
-            "text": text,
-            "disable_web_page_preview": True,
-        },
-        timeout=30,
-    )
-    if not resp.ok:
-        raise RuntimeError(
-            f"Telegram API error ({resp.status_code}): {resp.text[:300]}"
-        )
-    data = resp.json()
-    if not data.get("ok"):
-        raise RuntimeError(f"Telegram returned ok=false: {data}")
-    result = data.get("result")
-    if isinstance(result, dict) and result.get("message_id") is not None:
-        return int(result["message_id"])
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            resp = requests.post(
+                url,
+                json={
+                    "chat_id": chat_id,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                },
+                timeout=30,
+            )
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            if not resp.ok:
+                raise RuntimeError(
+                    f"Telegram API error ({resp.status_code}): {resp.text[:300]}"
+                )
+            data = resp.json()
+            if not data.get("ok"):
+                raise RuntimeError(f"Telegram returned ok=false: {data}")
+            result = data.get("result")
+            if isinstance(result, dict) and result.get("message_id") is not None:
+                return int(result["message_id"])
+            return None
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
     return None
 
 
