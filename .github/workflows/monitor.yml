@@ -1,11 +1,7 @@
 name: Elminha Tracker Bot
 
 on:
-  schedule:
-    # يعمل كل 30 دقيقة نهاراً (08:17 - 21:47 بتوقيت الجزائر) + فحص ليلي (00:17) = 29 فحص/يوم
-    # دقائق غير مزدحمة (:17 و :47) لتقليل تأخير خوادم GitHub Actions
-    - cron: "17,47 7-20 * * *"
-    - cron: "17 23 * * *"
+  # الجدولة التلقائية تُدار بدقة عبر cron-job.org باستدعاء workflow_dispatch
   workflow_dispatch:
     inputs:
       test_telegram:
