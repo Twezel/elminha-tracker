@@ -62,12 +62,30 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}
+
+      - name: Install Playwright Chromium (if FB_COOKIES_JSON is set)
+        env:
+          FB_COOKIES_JSON: ${{ secrets.FB_COOKIES_JSON }}
+        run: |
+          if [ -n "$FB_COOKIES_JSON" ]; then
+            pip install playwright
+            playwright install chromium
+          else
+            echo "FB_COOKIES_JSON not set; skipping Playwright setup."
+          fi
+
       - name: Run scholarship monitor
         env:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: "@Elminha_Tracker"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FB_COOKIES_JSON: ${{ secrets.FB_COOKIES_JSON }}
           APIFY_ACTOR_ID: "laptime~facebook-posts-scraper"
           APIFY_ONLY_NEW: "true"
           POSTS_PER_PAGE: ${{ inputs.posts_per_page || '5' }}

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import re
@@ -384,6 +385,293 @@ def fetch_posts_from_apify(
         if isinstance(row, dict)
         and str(row.get("type", "post")).lower() not in {"page", "pageinfo", "profile", "error"}
     ]
+
+
+def parse_fb_cookies(raw_json: str) -> list[dict[str, Any]]:
+    """Parse Facebook cookies from Cookie-Editor JSON array or simple key/value dict."""
+    text = raw_json.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+
+    same_site_map = {
+        "no_restriction": "None",
+        "none": "None",
+        "lax": "Lax",
+        "strict": "Strict",
+        "unspecified": "Lax",
+    }
+    cookies: list[dict[str, Any]] = []
+
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if k and v is not None:
+                cookies.append(
+                    {
+                        "name": str(k),
+                        "value": str(v),
+                        "domain": ".facebook.com",
+                        "path": "/",
+                        "secure": True,
+                        "sameSite": "Lax",
+                    }
+                )
+    elif isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            value = item.get("value")
+            if not name or value is None:
+                continue
+            domain = str(item.get("domain") or ".facebook.com").strip()
+            if "facebook.com" not in domain:
+                continue
+            cookie: dict[str, Any] = {
+                "name": name,
+                "value": str(value),
+                "domain": domain,
+                "path": str(item.get("path") or "/"),
+                "secure": bool(item.get("secure", True)),
+                "httpOnly": bool(item.get("httpOnly", False)),
+                "sameSite": same_site_map.get(
+                    str(item.get("sameSite") or "Lax").lower(), "Lax"
+                ),
+            }
+            exp = item.get("expirationDate") or item.get("expires")
+            if isinstance(exp, (int, float)) and exp > 0:
+                cookie["expires"] = float(exp)
+            cookies.append(cookie)
+
+    names = {c["name"] for c in cookies}
+    if "c_user" not in names or "xs" not in names:
+        return []
+    return cookies
+
+
+def _extract_id_from_fb_href(href: str) -> str:
+    if not href:
+        return ""
+    for pattern in (
+        r"story_fbid=(\d+)",
+        r"/posts/(?:pfbid[\w]+|(\d+))",
+        r"/permalink/(\d+)",
+        r"fbid=(\d+)",
+    ):
+        match = re.search(pattern, href)
+        if match:
+            return match.group(1) or match.group(0).split("/")[-1]
+    return ""
+
+
+def fetch_posts_with_cookies(
+    cookies_json: str,
+    pages: list[str],
+    results_per_page: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fetch posts from Facebook pages using authenticated secondary-account cookies via Playwright.
+
+    Returns (posts, failed_pages). Any failed page automatically falls back to Apify.
+    """
+    cookies = parse_fb_cookies(cookies_json)
+    if not cookies:
+        print(
+            "FB_COOKIES_JSON is invalid or missing c_user/xs; falling back to Apify.",
+            flush=True,
+        )
+        return [], list(pages)
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print(
+            "Playwright is not installed; falling back to Apify for cookie pages.",
+            flush=True,
+        )
+        return [], list(pages)
+
+    all_posts: list[dict[str, Any]] = []
+    failed_pages: list[str] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    extract_js = """
+    (limit) => {
+      const articles = Array.from(document.querySelectorAll('div[role="article"]'));
+      const results = [];
+      const seen = new Set();
+      for (const art of articles) {
+        if (results.length >= limit) break;
+        // Skip nested comment articles
+        if (art.parentElement && art.parentElement.closest('div[role="article"]')) continue;
+
+        let postUrl = '';
+        const links = Array.from(art.querySelectorAll('a[href]'));
+        for (const a of links) {
+          const href = a.href || '';
+          if (
+            href.includes('/posts/') ||
+            href.includes('story_fbid=') ||
+            href.includes('/permalink/') ||
+            href.includes('/photo')
+          ) {
+            postUrl = href.split('&__cft__')[0].split('?__cft__')[0];
+            break;
+          }
+        }
+
+        // Collect message text including colored-background posts
+        const textParts = [];
+        const msgNodes = art.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
+        if (msgNodes.length > 0) {
+          for (const n of msgNodes) {
+            const t = (n.innerText || '').trim();
+            if (t && !textParts.includes(t)) textParts.push(t);
+          }
+        }
+        if (textParts.length === 0) {
+          const dirNodes = art.querySelectorAll('div[dir="auto"], span[dir="auto"]');
+          for (const n of dirNodes) {
+            if (n.closest('form') || n.closest('[role="button"]')) continue;
+            const t = (n.innerText || '').trim();
+            if (t.length >= 15 && !textParts.includes(t)) textParts.push(t);
+          }
+        }
+        const text = textParts.join('\\n').trim();
+
+        const imgs = [];
+        for (const img of art.querySelectorAll('img[src]')) {
+          const src = img.src || '';
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (src.includes('scontent') && (w >= 150 || h >= 150) && !imgs.includes(src)) {
+            imgs.push(src);
+          }
+        }
+
+        if (!text && imgs.length === 0) continue;
+        const key = postUrl || text.slice(0, 100);
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        results.push({
+          url: postUrl,
+          text: text,
+          imageUrls: imgs.slice(0, 2),
+        });
+      }
+      return results;
+    }
+    """
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(
+                viewport={"width": 1366, "height": 900},
+                locale="fr-FR",
+                user_agent=(
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+            )
+            context.add_cookies(cookies)
+            page = context.new_page()
+
+            for idx, page_url in enumerate(pages):
+                if idx > 0:
+                    time.sleep(3.0)
+                try:
+                    page.goto(page_url, wait_until="domcontentloaded", timeout=45000)
+                    page.wait_for_timeout(3500)
+
+                    current_url = page.url.lower()
+                    if any(flag in current_url for flag in ("/login", "/checkpoint", "/recover")):
+                        print(
+                            f"FB_COOKIES_EXPIRED: Redirected to {page.url} on {page_url}; "
+                            "falling back to Apify.",
+                            flush=True,
+                        )
+                        failed_pages.extend(pages[idx:])
+                        break
+
+                    if page.locator('input[name="email"]').count() > 0:
+                        print(
+                            f"FB_COOKIES_EXPIRED: Login form detected on {page_url}; "
+                            "falling back to Apify.",
+                            flush=True,
+                        )
+                        failed_pages.extend(pages[idx:])
+                        break
+
+                    # Scroll gently to load latest posts
+                    scrolls = max(2, min(6, results_per_page // 2))
+                    for _ in range(scrolls):
+                        page.evaluate("window.scrollBy(0, 1200)")
+                        page.wait_for_timeout(1800)
+
+                    # Expand "See more" buttons if visible
+                    for btn_text in ("عرض المزيد", "Voir plus", "See more"):
+                        btns = page.locator(f'div[role="button"]:has-text("{btn_text}")')
+                        count = min(btns.count(), 5)
+                        for b_idx in range(count):
+                            try:
+                                btns.nth(b_idx).click(timeout=1000)
+                            except Exception:
+                                pass
+
+                    raw_rows = page.evaluate(extract_js, results_per_page)
+                    if not raw_rows:
+                        print(
+                            f"Cookie scraper returned 0 posts for {page_url}; falling back to Apify.",
+                            flush=True,
+                        )
+                        failed_pages.append(page_url)
+                        continue
+
+                    for row in raw_rows:
+                        href = str(row.get("url") or "").strip()
+                        pid = _extract_id_from_fb_href(href)
+                        if not pid:
+                            # Deterministic short fallback ID from page + text
+                            snippet_key = re.sub(r"\s+", " ", str(row.get("text") or "")).strip()[:80]
+                            if not snippet_key:
+                                continue
+                            digest = hashlib.sha256(
+                                f"{page_url}|{snippet_key}".encode("utf-8")
+                            ).hexdigest()[:16]
+                            pid = f"ck_{digest}"
+                        all_posts.append(
+                            {
+                                "id": pid,
+                                "url": href or page_url,
+                                "text": str(row.get("text") or "").strip(),
+                                "imageUrls": row.get("imageUrls") or [],
+                                "createdAt": now_iso,
+                                "inputUrl": page_url,
+                                "pageUrl": page_url,
+                                "type": "post",
+                            }
+                        )
+                    print(
+                        f"Cookie scraper fetched {len(raw_rows)} post(s) from {page_url}.",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    print(
+                        f"Cookie scraper error on {page_url}: {exc}; falling back to Apify.",
+                        flush=True,
+                    )
+                    failed_pages.append(page_url)
+
+            browser.close()
+    except Exception as exc:
+        print(f"Cookie scraper failed to start: {exc}; falling back to Apify.", flush=True)
+        return [], list(pages)
+
+    return all_posts, failed_pages
 
 
 def extract_post_created_at(post: dict[str, Any]) -> str:
@@ -825,7 +1113,33 @@ def main() -> int:
     else:
         active_entries = page_entries
 
-    active_pages = [entry["url"] for entry in active_entries]
+    fb_cookies_json = os.getenv("FB_COOKIES_JSON", "").strip()
+    cookie_posts: list[dict[str, Any]] = []
+    if fb_cookies_json and not send_existing:
+        cookie_entries = [entry for entry in active_entries if entry["always"]]
+        apify_entries = [entry for entry in active_entries if not entry["always"]]
+    else:
+        cookie_entries = []
+        apify_entries = list(active_entries)
+
+    if cookie_entries:
+        cookie_urls = [entry["url"] for entry in cookie_entries]
+        print(
+            f"Hybrid mode: scraping {len(cookie_urls)} @always page(s) with FB_COOKIES_JSON...",
+            flush=True,
+        )
+        cookie_posts, failed_cookie_pages = fetch_posts_with_cookies(
+            cookies_json=fb_cookies_json,
+            pages=cookie_urls,
+            results_per_page=results_per_page,
+        )
+        if failed_cookie_pages:
+            failed_set = set(failed_cookie_pages)
+            for entry in cookie_entries:
+                if entry["url"] in failed_set:
+                    apify_entries.append(entry)
+
+    active_pages = [entry["url"] for entry in apify_entries]
 
     if re.fullmatch(r"\d{4}-\d{2}", only_month):
         published_after = f"{only_month}-01"
@@ -838,6 +1152,9 @@ def main() -> int:
 
     fetched_posts: list[dict[str, Any]] = []
     if active_pages:
+        if not apify_token:
+            print("ERROR: APIFY_TOKEN is missing.", file=sys.stderr)
+            return 1
         print(
             f"Actor={actor_id} | onlyNew={only_new} | maxItems={max_items} | "
             f"Target={ALGERIAN_MONTH_DISPLAY[target_month]} {target_year} | "
@@ -857,7 +1174,7 @@ def main() -> int:
             max_items=max_items,
         )
         print(f"Fetched {len(fetched_posts)} post row(s) from Apify.")
-    else:
+    elif not cookie_posts:
         print(f"All pages are muted for {month_key}. Skipping Apify fetch.")
 
     if not debug_dump:
@@ -870,7 +1187,7 @@ def main() -> int:
             f"(~${est_cost:.3f} of $5.00 free credit)."
         )
 
-    # Merge any previously deferred pending_posts (free of Apify cost) with newly fetched posts.
+    # Merge any previously deferred pending_posts (free of Apify cost) with cookie & Apify posts.
     pending_by_id: dict[str, dict[str, Any]] = {
         str(p["id"]): p for p in state.get("pending_posts", []) if p.get("id")
     }
@@ -878,7 +1195,7 @@ def main() -> int:
     if not debug_dump and not has_pages_override:
         for pid, pdata in pending_by_id.items():
             combined_by_id[pid] = pdata
-    for post in fetched_posts:
+    for post in cookie_posts + fetched_posts:
         pid = extract_post_id(post)
         if pid:
             combined_by_id[pid] = post
