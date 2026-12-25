@@ -26,21 +26,6 @@ DEFAULT_CHAT_ID = "@Elminha_Tracker"
 GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 ALGERIA_TZ = timezone(timedelta(hours=1))
 
-MONTH_NAMES: dict[int, tuple[str, ...]] = {
-    1: ("جانفي", "يناير", "janvier", "january"),
-    2: ("فيفري", "فبراير", "février", "fevrier", "february"),
-    3: ("مارس", "mars", "march"),
-    4: ("أفريل", "افريل", "أبريل", "ابريل", "avril", "april"),
-    5: ("ماي", "مايو", "mai", "may"),
-    6: ("جوان", "يونيو", "juin", "june"),
-    7: ("جويلية", "يوليو", "juillet", "july"),
-    8: ("أوت", "اوت", "أغسطس", "اغسطس", "août", "aout", "august"),
-    9: ("سبتمبر", "septembre", "september"),
-    10: ("أكتوبر", "اكتوبر", "octobre", "october"),
-    11: ("نوفمبر", "novembre", "november"),
-    12: ("ديسمبر", "décembre", "decembre", "december"),
-}
-
 ALGERIAN_MONTH_DISPLAY: dict[int, str] = {
     1: "جانفي",
     2: "فيفري",
@@ -351,23 +336,31 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> int | None
 
 def delete_telegram_message(bot_token: str, chat_id: str, message_id: int) -> bool:
     url = f"https://api.telegram.org/bot{bot_token}/deleteMessage"
-    try:
-        resp = requests.post(
-            url,
-            json={"chat_id": chat_id, "message_id": int(message_id)},
-            timeout=20,
-        )
-        if resp.ok and resp.json().get("ok"):
-            return True
-        print(
-            f"Could not delete previous summary message {message_id} "
-            f"({resp.status_code}): {resp.text[:200]}",
-            flush=True,
-        )
-        return False
-    except requests.RequestException as exc:
-        print(f"Error deleting previous summary message {message_id}: {exc}", flush=True)
-        return False
+    for attempt in range(2):
+        try:
+            resp = requests.post(
+                url,
+                json={"chat_id": chat_id, "message_id": int(message_id)},
+                timeout=20,
+            )
+            if resp.ok and resp.json().get("ok"):
+                return True
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(2.0)
+                continue
+            print(
+                f"Could not delete previous summary message {message_id} "
+                f"({resp.status_code}): {resp.text[:200]}",
+                flush=True,
+            )
+            return False
+        except requests.RequestException as exc:
+            if attempt == 0:
+                time.sleep(2.0)
+                continue
+            print(f"Error deleting previous summary message {message_id}: {exc}", flush=True)
+            return False
+    return False
 
 
 def build_apify_payload(
@@ -426,12 +419,25 @@ def fetch_posts_from_apify(
         monitor_name=monitor_name,
         max_items=max_items,
     )
-    resp = requests.post(
-        url,
-        headers=headers,
-        json=payload,
-        timeout=240,
-    )
+    resp = None
+    for attempt in range(2):
+        try:
+            resp = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=240,
+            )
+            if resp.status_code in (429, 502, 503, 504) and attempt == 0:
+                time.sleep(3.0)
+                continue
+            break
+        except requests.RequestException:
+            if attempt == 0:
+                time.sleep(3.0)
+                continue
+            raise
+    assert resp is not None
 
     # Retry without includePageDetails if the Actor rejects unknown properties.
     if resp.status_code == 400 and "includePageDetails" in resp.text:
@@ -1264,13 +1270,6 @@ def analyze_with_gemini(
     return None
 
 
-def _mentions_month_name(lowered_text: str, name: str) -> bool:
-    token = name.lower()
-    if token.isascii() or re.search(r"[a-z]", token):
-        return bool(re.search(rf"(?<!\w){re.escape(token)}(?!\w)", lowered_text))
-    return token in lowered_text
-
-
 def analyze_with_keywords(post_text: str, target_month: int) -> list[str]:
     lowered = post_text.lower()
     if not any(kw.lower() in lowered for kw in SCHOLARSHIP_KEYWORDS):
@@ -1387,10 +1386,6 @@ def main() -> int:
             print(f"Published summary message {new_summary_id} for {month_key}.")
         save_state(state)
         return 0
-
-    if not apify_token:
-        print("ERROR: APIFY_TOKEN is missing.", file=sys.stderr)
-        return 1
 
     page_entries = load_pages_config()
     if not page_entries:
