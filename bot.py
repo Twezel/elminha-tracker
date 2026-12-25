@@ -1289,6 +1289,7 @@ def main() -> int:
         max_items = 250
 
     test_telegram = env_bool("TEST_TELEGRAM", False)
+    post_summary_only = env_bool("POST_SUMMARY_ONLY", False)
     seed_first_run = env_bool("SEED_FIRST_RUN", True)
     send_existing = env_bool("SEND_EXISTING", False)
     debug_dump = env_bool("DEBUG_DUMP", False)
@@ -1306,6 +1307,56 @@ def main() -> int:
         )
         send_telegram_message(telegram_token, chat_id, msg)
         print(f"Sent test message to {chat_id}.")
+        return 0
+
+    if post_summary_only:
+        state = load_state()
+        month_key = f"{target_year}-{target_month:02d}"
+        all_file_entries = (
+            _parse_pages_lines(PAGES_FILE.read_text(encoding="utf-8").splitlines())
+            if PAGES_FILE.exists()
+            else []
+        )
+        tracked_labels = [
+            entry["label"]
+            for entry in all_file_entries
+            if not entry["always"] and entry["label"]
+        ]
+        month_records = state["monthly_summary"].setdefault(month_key, {})
+
+        # Highlight the most recent date's wilaya(s) at the bottom with 🆕
+        latest_keys: list[str] = []
+        if month_records:
+            def _date_sort_key(dt_str: str) -> tuple[int, int, int]:
+                m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", dt_str.strip())
+                if m:
+                    return (int(m.group(3)), int(m.group(2)), int(m.group(1)))
+                return (0, 0, 0)
+
+            max_dt = max(_date_sort_key(v) for v in month_records.values())
+            if max_dt != (0, 0, 0):
+                latest_keys = [
+                    k for k, v in month_records.items() if _date_sort_key(v) == max_dt
+                ]
+
+        old_summary_id = state["summary_message_ids"].get(month_key)
+        if old_summary_id:
+            if delete_telegram_message(telegram_token, chat_id, old_summary_id):
+                print(f"Deleted previous summary message {old_summary_id}.")
+            state["summary_message_ids"].pop(month_key, None)
+
+        summary_text = build_summary_message(
+            target_year=target_year,
+            target_month=target_month,
+            tracked_labels=tracked_labels,
+            month_records=month_records,
+            newly_added=latest_keys,
+        )
+        new_summary_id = send_telegram_message(telegram_token, chat_id, summary_text)
+        if new_summary_id is not None:
+            state["summary_message_ids"][month_key] = new_summary_id
+            print(f"Published summary message {new_summary_id} for {month_key}.")
+        save_state(state)
         return 0
 
     if not apify_token:
