@@ -15,9 +15,40 @@ PAGES_FILE = ROOT_DIR / "pages.txt"
 STATE_FILE = ROOT_DIR / "state.json"
 
 MAX_SEEN_IDS = 2000
-DEFAULT_ACTOR_ID = "automly~facebook-page-posts-scraper"
+DEFAULT_ACTOR_ID = "laptime~facebook-posts-scraper"
 DEFAULT_CHAT_ID = "@Elminha_Tracker"
 GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+ALGERIA_TZ = timezone(timedelta(hours=1))
+
+MONTH_NAMES: dict[int, tuple[str, ...]] = {
+    1: ("جانفي", "يناير", "janvier", "january"),
+    2: ("فيفري", "فبراير", "février", "fevrier", "february"),
+    3: ("مارس", "mars", "march"),
+    4: ("أفريل", "افريل", "أبريل", "ابريل", "avril", "april"),
+    5: ("ماي", "مايو", "mai", "may"),
+    6: ("جوان", "يونيو", "juin", "june"),
+    7: ("جويلية", "يوليو", "juillet", "july"),
+    8: ("أوت", "اوت", "أغسطس", "اغسطس", "août", "aout", "august"),
+    9: ("سبتمبر", "septembre", "september"),
+    10: ("أكتوبر", "اكتوبر", "octobre", "october"),
+    11: ("نوفمبر", "novembre", "november"),
+    12: ("ديسمبر", "décembre", "decembre", "december"),
+}
+
+ALGERIAN_MONTH_DISPLAY: dict[int, str] = {
+    1: "جانفي",
+    2: "فيفري",
+    3: "مارس",
+    4: "أفريل",
+    5: "ماي",
+    6: "جوان",
+    7: "جويلية",
+    8: "أوت",
+    9: "سبتمبر",
+    10: "أكتوبر",
+    11: "نوفمبر",
+    12: "ديسمبر",
+}
 
 SCHOLARSHIP_KEYWORDS = (
     "منحة",
@@ -26,6 +57,7 @@ SCHOLARSHIP_KEYWORDS = (
     "المنح",
     "مخلفات",
     "بورس",
+    "لابورس",
     "bourse",
     "bourses",
     "scholarship",
@@ -39,6 +71,17 @@ def env_bool(name: str, default: bool = False) -> bool:
     if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def get_target_year_month(override: str = "") -> tuple[int, int]:
+    """Return (year, month) from YYYY-MM override or current date in Algeria (UTC+1)."""
+    match = re.fullmatch(r"(\d{4})-(\d{2})", override.strip())
+    if match:
+        year, month = int(match.group(1)), int(match.group(2))
+        if 1 <= month <= 12:
+            return year, month
+    now_dz = datetime.now(ALGERIA_TZ)
+    return now_dz.year, now_dz.month
 
 
 def normalize_page_url(url: str) -> str:
@@ -141,6 +184,32 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
         raise RuntimeError(f"Telegram returned ok=false: {data}")
 
 
+def build_apify_payload(
+    actor_path: str,
+    pages: list[str],
+    results_per_page: int,
+    published_after: str,
+) -> dict[str, Any]:
+    if "automly" in actor_path:
+        payload: dict[str, Any] = {
+            "pages": pages,
+            "resultsPerPage": results_per_page,
+            "includePageDetails": False,
+        }
+        if published_after:
+            payload["postsPublishedAfter"] = published_after
+        return payload
+
+    # Default schema for laptime/facebook-posts-scraper (and compatible Actors)
+    payload = {
+        "startUrls": pages,
+        "maxPostsPerPage": results_per_page,
+    }
+    if published_after:
+        payload["postedAfter"] = published_after
+    return payload
+
+
 def fetch_posts_from_apify(
     apify_token: str,
     pages: list[str],
@@ -152,14 +221,7 @@ def fetch_posts_from_apify(
     url = f"https://api.apify.com/v2/acts/{actor_path}/run-sync-get-dataset-items"
     headers = {"Authorization": f"Bearer {apify_token}"}
 
-    payload: dict[str, Any] = {
-        "pages": pages,
-        "resultsPerPage": results_per_page,
-        "includePageDetails": False,
-    }
-    if published_after:
-        payload["postsPublishedAfter"] = published_after
-
+    payload = build_apify_payload(actor_path, pages, results_per_page, published_after)
     resp = requests.post(
         url,
         headers=headers,
@@ -187,7 +249,25 @@ def fetch_posts_from_apify(
     if not isinstance(items, list):
         raise RuntimeError(f"Unexpected Apify response format: {type(items)}")
 
-    return [row for row in items if isinstance(row, dict) and row.get("type", "post") == "post"]
+    return [
+        row
+        for row in items
+        if isinstance(row, dict) and row.get("type", "post") == "post"
+    ]
+
+
+def extract_post_created_at(post: dict[str, Any]) -> str:
+    for key in ("createdAt", "time"):
+        val = post.get(key)
+        if val:
+            return str(val).strip()
+    ts = post.get("timestamp")
+    if isinstance(ts, (int, float)) and ts > 0:
+        # Handle milliseconds timestamps gracefully
+        if ts > 1e12:
+            ts = ts / 1000.0
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return ""
 
 
 def extract_post_text(post: dict[str, Any]) -> str:
@@ -202,14 +282,24 @@ def extract_post_text(post: dict[str, Any]) -> str:
         if shared_text and shared_text not in main_text:
             parts.append(shared_text)
 
+    shared_flat = str(post.get("sharedPostText") or "").strip()
+    if shared_flat and shared_flat not in "\n".join(parts):
+        parts.append(shared_flat)
+
     return "\n\n".join(parts).strip()
 
 
 def extract_post_id(post: dict[str, Any]) -> str:
-    for key in ("id", "postId", "url"):
+    for key in ("id", "postId"):
         val = post.get(key)
         if val:
             return str(val).strip()
+    url = str(post.get("url") or "").strip()
+    if url:
+        match_fbid = re.search(r"story_fbid=(\d+)", url)
+        if match_fbid:
+            return match_fbid.group(1)
+        return url
     return ""
 
 
@@ -252,27 +342,37 @@ def analyze_with_gemini(
     api_key: str,
     post_text: str,
     created_at: str,
+    target_year: int,
+    target_month: int,
 ) -> list[str] | None:
-    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_dz = datetime.now(ALGERIA_TZ).strftime("%Y-%m-%d")
+    month_label = ALGERIAN_MONTH_DISPLAY[target_month]
+    accepted_names = " / ".join(MONTH_NAMES[target_month])
+
     prompt = (
         "أنت محرر تنبيهات قناة تيليغرام لأخبار المنح الجامعية في الجزائر.\n"
-        f"تاريخ اليوم: {today_utc}\n"
+        f"تاريخ اليوم: {today_dz}\n"
+        f"الشهر المستهدف حالياً: {month_label} {target_year} ({accepted_names})\n"
         f"تاريخ نشر المنشور: {created_at or 'غير معروف'}\n\n"
         "نص المنشور:\n"
         f"{post_text[:4000]}\n\n"
         "المطلوب: أجب بصيغة JSON فقط بهذا الشكل:\n"
         '{"alerts": ["السطر الأول للتنبيه", ...]}\n\n'
         "أمثلة على الأسلوب المطلوب بالضبط:\n"
-        '{"alerts": ["الطارف : تم صب منحة ديسمبر بتاريخ 22/12/2026"]}\n'
-        '{"alerts": ["طلبة عاصمة وسط : تم صب منحة ديسمبر ✅\\nالمخلفات قريبا..."]}\n\n'
+        f'{{"alerts": ["الطارف : تم صب منحة {month_label} بتاريخ 22/{target_month:02d}/{target_year}"]}}\n'
+        f'{{"alerts": ["طلبة عاصمة وسط : تم صب منحة {month_label} ✅\\nالمخلفات قريبا..."]}}\n\n'
         "القواعد الصارمة:\n"
-        "- إذا لم يكن المنشور عن صدور/صب/تاريخ/مخلفات/تسجيل/نتائج منحة جامعية، أرجع: {\"alerts\": []}\n"
-        "- تجاهل التهاني، الإعلانات التجارية، النكت، الأخبار العامة، والأسئلة بدون معلومة.\n"
-        "- إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
-        "- ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
-        "- اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
-        "- لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
-        "- اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى."
+        f"1. **شرط الشهر الحالي (مهم جداً):** أرسل التنبيه فقط إذا كان الخبر عن **منحة شهر {month_label} {target_year}** "
+        f"(أو منحة {month_label} مع المخلفات، أو منحة عامة نُشرت هذا الشهر بدون تحديد شهر قديم).\n"
+        f"2. **تجاهل الأشهر السابقة:** إذا كان المنشور يخص فقط أشهراً سابقة (مثلاً أكتوبر أو نوفمبر وحدهما دون ذكر {month_label})، "
+        "أرجع: {\"alerts\": []}\n"
+        "3. إذا لم يكن المنشور عن صدور/صب/تاريخ/مخلفات/تسجيل/نتائج منحة جامعية، أرجع: {\"alerts\": []}\n"
+        "4. تجاهل التهاني، الإعلانات التجارية، النكت، الأخبار العامة (مثل الحديث عن زيادات أو قرارات دون موعد صب)، والأسئلة بدون معلومة.\n"
+        "5. إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
+        "6. ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
+        "7. اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
+        "8. لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
+        "9. اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى."
     )
 
     body = {
@@ -328,10 +428,23 @@ def analyze_with_gemini(
     return None
 
 
-def analyze_with_keywords(post_text: str) -> list[str]:
+def analyze_with_keywords(post_text: str, target_month: int) -> list[str]:
     lowered = post_text.lower()
     if not any(kw.lower() in lowered for kw in SCHOLARSHIP_KEYWORDS):
         return []
+
+    target_names = MONTH_NAMES[target_month]
+    mentions_target = any(name.lower() in lowered for name in target_names)
+    mentions_other = any(
+        name.lower() in lowered
+        for m, names in MONTH_NAMES.items()
+        if m != target_month
+        for name in names
+    )
+    # Skip posts that mention only previous/other months without the current month.
+    if mentions_other and not mentions_target:
+        return []
+
     snippet = clean_alert_text(post_text)
     if not snippet:
         return []
@@ -353,11 +466,13 @@ def main() -> int:
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     actor_id = os.getenv("APIFY_ACTOR_ID", DEFAULT_ACTOR_ID).strip() or DEFAULT_ACTOR_ID
     only_month = os.getenv("ONLY_MONTH", "").strip()
+    target_month_override = os.getenv("TARGET_MONTH", "").strip() or only_month
+    target_year, target_month = get_target_year_month(target_month_override)
 
     try:
-        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "3"))))
+        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "5"))))
     except ValueError:
-        results_per_page = 3
+        results_per_page = 5
 
     try:
         lookback_days = max(0, int(os.getenv("LOOKBACK_DAYS", "2")))
@@ -399,12 +514,13 @@ def main() -> int:
         published_after = f"{only_month}-01"
     elif state["initialized"] and not send_existing and lookback_days > 0:
         published_after = (
-            datetime.now(timezone.utc) - timedelta(days=lookback_days)
+            datetime.now(ALGERIA_TZ) - timedelta(days=lookback_days)
         ).strftime("%Y-%m-%d")
     else:
         published_after = ""
 
     print(
+        f"Actor={actor_id} | Target={ALGERIAN_MONTH_DISPLAY[target_month]} {target_year} | "
         f"Fetching latest {results_per_page} posts for {len(pages)} page(s)"
         + (f" (since={published_after})" if published_after else "")
         + (f" (month={only_month})" if only_month else "")
@@ -420,17 +536,21 @@ def main() -> int:
     print(f"Fetched {len(posts)} post row(s) from Apify.")
 
     # Process oldest-first so alerts arrive in chronological order.
-    posts.sort(key=lambda p: str(p.get("createdAt") or ""))
+    posts.sort(key=extract_post_created_at)
 
     if debug_dump:
         for idx, post in enumerate(posts, start=1):
             pid = extract_post_id(post)
-            created = str(post.get("createdAt") or "")[:16]
+            created = extract_post_created_at(post)[:16]
             text = " ".join(extract_post_text(post).split())
+            pinned = bool(post.get("isPinned"))
             media = post.get("media") if isinstance(post.get("media"), list) else []
-            m_types = ",".join(str(m.get("type") or "?") for m in media if isinstance(m, dict))
             status = "SENT" if pid in sent_set else ("SEEN" if pid in seen_set else "NEW")
-            print(f"[{idx:02d}] {status} | {pid} | {created} | media={len(media)}({m_types}) | {text[:220]}", flush=True)
+            print(
+                f"[{idx:02d}] {status} | pinned={pinned} | {pid} | {created} | "
+                f"media={len(media)} | {text[:220]}",
+                flush=True,
+            )
         return 0
 
     if not state["initialized"] and seed_first_run and not send_existing:
@@ -462,7 +582,7 @@ def main() -> int:
         elif post_id in seen_set:
             continue
 
-        created_at = str(post.get("createdAt") or "").strip()
+        created_at = extract_post_created_at(post)
         if not matches_month(created_at, only_month):
             continue
 
@@ -472,9 +592,11 @@ def main() -> int:
         if post_text:
             alerts = None
             if gemini_key:
-                alerts = analyze_with_gemini(gemini_key, post_text, created_at)
+                alerts = analyze_with_gemini(
+                    gemini_key, post_text, created_at, target_year, target_month
+                )
             if alerts is None:
-                alerts = analyze_with_keywords(post_text)
+                alerts = analyze_with_keywords(post_text, target_month)
 
             if alerts:
                 for alert_text in alerts:
@@ -489,7 +611,10 @@ def main() -> int:
                     sent_set.add(post_id)
                     state["sent_ids"].append(post_id)
             else:
-                print(f"Skipped non-scholarship post {post_id} ({created_at[:10]}).")
+                print(
+                    f"Skipped post {post_id} ({created_at[:10]}): "
+                    f"not {ALGERIAN_MONTH_DISPLAY[target_month]} scholarship."
+                )
         else:
             print(f"Skipped post {post_id} (empty text).")
 

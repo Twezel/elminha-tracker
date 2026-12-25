@@ -17,12 +17,12 @@ on:
         type: boolean
         default: false
       posts_per_page:
-        description: "عدد آخر المنشورات لكل صفحة (افتراضي: 3)"
+        description: "عدد آخر المنشورات لكل صفحة (افتراضي: 5)"
         required: false
         type: string
-        default: "3"
+        default: "5"
       only_month:
-        description: "حصر المنشورات بشهر محدد مثل 2026-12 (اتركه فارغاً للكل)"
+        description: "حصر المنشورات بشهر محدد مثل 2026-12 (اتركه فارغاً للشهر الحالي تلقائياً)"
         required: false
         type: string
         default: ""
@@ -60,7 +60,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: "@Elminha_Tracker"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          POSTS_PER_PAGE: ${{ inputs.posts_per_page || '3' }}
+          APIFY_ACTOR_ID: "laptime~facebook-posts-scraper"
+          POSTS_PER_PAGE: ${{ inputs.posts_per_page || '5' }}
           LOOKBACK_DAYS: "2"
           ONLY_MONTH: ${{ inputs.only_month || '' }}
           TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
