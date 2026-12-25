@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import re
@@ -15,9 +16,13 @@ PAGES_FILE = ROOT_DIR / "pages.txt"
 STATE_FILE = ROOT_DIR / "state.json"
 
 MAX_SEEN_IDS = 2000
+MAX_PENDING_POSTS = 50
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_IMAGES_PER_POST = 2
+SHORT_TEXT_VISION_THRESHOLD = 80
 DEFAULT_ACTOR_ID = "laptime~facebook-posts-scraper"
 DEFAULT_CHAT_ID = "@Elminha_Tracker"
-GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash")
 ALGERIA_TZ = timezone(timedelta(hours=1))
 
 MONTH_NAMES: dict[int, tuple[str, ...]] = {
@@ -124,7 +129,7 @@ def normalize_page_url(url: str) -> str:
     return url
 
 
-def load_pages() -> list[str]:
+def load_pages_config() -> list[dict[str, Any]]:
     override = os.getenv("PAGES_OVERRIDE", "").strip()
     if override:
         raw_lines = re.split(r"[\n,]+", override)
@@ -133,51 +138,115 @@ def load_pages() -> list[str]:
             return []
         raw_lines = PAGES_FILE.read_text(encoding="utf-8").splitlines()
 
-    pages: list[str] = []
+    entries: list[dict[str, Any]] = []
+    pending_label = ""
+    pending_always = False
+
     for line in raw_lines:
         cleaned = line.strip()
-        if not cleaned or cleaned.startswith("#"):
+        if not cleaned:
+            pending_label = ""
+            pending_always = False
             continue
-        pages.append(normalize_page_url(cleaned))
-    return pages
+        if cleaned.startswith("#"):
+            comment_body = cleaned.lstrip("#").strip()
+            if "@always" in comment_body.lower():
+                pending_always = True
+            label_clean = re.sub(r"@always", "", comment_body, flags=re.IGNORECASE).strip()
+            if label_clean and not label_clean.startswith("---"):
+                pending_label = label_clean
+            continue
+
+        inline_always = "@always" in cleaned.lower()
+        url_part = re.split(r"\s+#", cleaned, maxsplit=1)[0].strip()
+        if not url_part:
+            continue
+        entries.append(
+            {
+                "url": normalize_page_url(url_part),
+                "always": bool(pending_always or inline_always),
+                "label": pending_label,
+            }
+        )
+        pending_label = ""
+        pending_always = False
+    return entries
+
+
+def load_pages() -> list[str]:
+    return [entry["url"] for entry in load_pages_config()]
+
+
+def _empty_state() -> dict[str, Any]:
+    return {
+        "initialized": False,
+        "seen_ids": [],
+        "sent_ids": [],
+        "monthly_fetched": {},
+        "muted_pages": {},
+        "pending_posts": [],
+    }
 
 
 def load_state() -> dict[str, Any]:
     if not STATE_FILE.exists():
-        return {"initialized": False, "seen_ids": [], "sent_ids": [], "monthly_fetched": {}}
+        return _empty_state()
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         seen_ids = data.get("seen_ids", [])
         sent_ids = data.get("sent_ids", [])
         monthly_fetched = data.get("monthly_fetched", {})
+        muted_pages = data.get("muted_pages", {})
+        pending_posts = data.get("pending_posts", [])
         if not isinstance(seen_ids, list):
             seen_ids = []
         if not isinstance(sent_ids, list):
             sent_ids = []
         if not isinstance(monthly_fetched, dict):
             monthly_fetched = {}
+        if not isinstance(muted_pages, dict):
+            muted_pages = {}
+        if not isinstance(pending_posts, list):
+            pending_posts = []
+        clean_muted: dict[str, list[str]] = {}
+        for month_k, urls in muted_pages.items():
+            if isinstance(urls, list):
+                clean_muted[str(month_k)] = [str(u) for u in urls if str(u).strip()]
+        clean_pending = [p for p in pending_posts if isinstance(p, dict) and p.get("id")]
         return {
             "initialized": bool(data.get("initialized", False)),
             "seen_ids": [str(x) for x in seen_ids],
             "sent_ids": [str(x) for x in sent_ids],
             "monthly_fetched": {str(k): int(v) for k, v in monthly_fetched.items()},
+            "muted_pages": clean_muted,
+            "pending_posts": clean_pending[-MAX_PENDING_POSTS:],
         }
     except (json.JSONDecodeError, OSError, ValueError):
-        return {"initialized": False, "seen_ids": [], "sent_ids": [], "monthly_fetched": {}}
+        return _empty_state()
 
 
 def save_state(state: dict[str, Any]) -> None:
     seen_ids = state.get("seen_ids", [])
     sent_ids = state.get("sent_ids", [])
+    pending_posts = state.get("pending_posts", [])
+    muted_pages = state.get("muted_pages", {})
     if len(seen_ids) > MAX_SEEN_IDS:
         seen_ids = seen_ids[-MAX_SEEN_IDS:]
     if len(sent_ids) > MAX_SEEN_IDS:
         sent_ids = sent_ids[-MAX_SEEN_IDS:]
+    if len(pending_posts) > MAX_PENDING_POSTS:
+        pending_posts = pending_posts[-MAX_PENDING_POSTS:]
+    # Keep only the 3 most recent months in muted_pages so old months prune automatically.
+    if isinstance(muted_pages, dict) and len(muted_pages) > 3:
+        recent_keys = sorted(muted_pages.keys())[-3:]
+        muted_pages = {k: muted_pages[k] for k in recent_keys}
     payload = {
         "initialized": bool(state.get("initialized", False)),
         "seen_ids": seen_ids,
         "sent_ids": sent_ids,
         "monthly_fetched": state.get("monthly_fetched", {}),
+        "muted_pages": muted_pages,
+        "pending_posts": pending_posts,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     tmp_path = STATE_FILE.with_suffix(".tmp")
@@ -312,23 +381,170 @@ def extract_post_created_at(post: dict[str, Any]) -> str:
     return ""
 
 
+def _append_unique_text(parts: list[str], value: Any) -> None:
+    text = str(value or "").strip()
+    if text and text not in "\n".join(parts):
+        parts.append(text)
+
+
 def extract_post_text(post: dict[str, Any]) -> str:
     parts: list[str] = []
-    main_text = str(post.get("text") or "").strip()
-    if main_text:
-        parts.append(main_text)
+    for key in ("text", "message", "caption"):
+        _append_unique_text(parts, post.get(key))
 
     shared = post.get("sharedPost")
     if isinstance(shared, dict):
-        shared_text = str(shared.get("text") or "").strip()
-        if shared_text and shared_text not in main_text:
-            parts.append(shared_text)
+        for key in ("text", "message", "caption"):
+            _append_unique_text(parts, shared.get(key))
 
-    shared_flat = str(post.get("sharedPostText") or "").strip()
-    if shared_flat and shared_flat not in "\n".join(parts):
-        parts.append(shared_flat)
+    _append_unique_text(parts, post.get("sharedPostText"))
+
+    attachments = post.get("attachments")
+    if isinstance(attachments, list):
+        for att in attachments:
+            if isinstance(att, dict):
+                for key in ("title", "description", "text", "caption"):
+                    _append_unique_text(parts, att.get(key))
+
+    media = post.get("media")
+    if isinstance(media, list):
+        for item in media:
+            if isinstance(item, dict):
+                for key in ("ocrText", "accessibility_caption", "caption", "alt"):
+                    _append_unique_text(parts, item.get(key))
 
     return "\n\n".join(parts).strip()
+
+
+def _page_identity(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    qs = parse_qs(parsed.query)
+    if parsed.path.rstrip("/") == "/profile.php" and "id" in qs and qs["id"]:
+        return f"id:{qs['id'][0].strip()}"
+    match_people = re.search(r"/people/[^/]+/(\d+)", parsed.path)
+    if match_people:
+        return f"id:{match_people.group(1)}"
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if segments:
+        first = segments[0].lower()
+        if first not in {"watch", "reel", "reels", "story.php", "permalink.php", "photo", "photo.php", "share"}:
+            return f"slug:{first}"
+    return ""
+
+
+def match_post_to_page(
+    post: dict[str, Any], page_entries: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    if not page_entries:
+        return None
+    by_identity: dict[str, dict[str, Any]] = {}
+    for entry in page_entries:
+        ident = _page_identity(entry["url"])
+        if ident:
+            by_identity[ident] = entry
+
+    candidate_urls: list[str] = []
+    for key in ("inputUrl", "pageUrl", "facebookUrl", "authorUrl", "url"):
+        val = post.get(key)
+        if isinstance(val, str) and val.strip():
+            candidate_urls.append(val.strip())
+    for nested_key in ("user", "author", "page"):
+        nested = post.get(nested_key)
+        if isinstance(nested, dict):
+            for sub_key in ("url", "profileUrl", "link"):
+                val = nested.get(sub_key)
+                if isinstance(val, str) and val.strip():
+                    candidate_urls.append(val.strip())
+            if nested.get("id"):
+                ident = f"id:{str(nested['id']).strip()}"
+                if ident in by_identity:
+                    return by_identity[ident]
+
+    for id_key in ("pageId", "authorId", "userId"):
+        val = post.get(id_key)
+        if val:
+            ident = f"id:{str(val).strip()}"
+            if ident in by_identity:
+                return by_identity[ident]
+
+    for url in candidate_urls:
+        ident = _page_identity(url)
+        if ident and ident in by_identity:
+            return by_identity[ident]
+    return None
+
+
+def extract_post_image_urls(post: dict[str, Any]) -> list[str]:
+    urls: list[str] = []
+
+    def add_url(candidate: Any) -> None:
+        if not isinstance(candidate, str):
+            return
+        u = candidate.strip()
+        if not u.startswith(("http://", "https://")):
+            return
+        lower_path = urlparse(u).path.lower()
+        if lower_path.endswith((".mp4", ".mov", ".webm", ".m3u8")):
+            return
+        if u not in urls:
+            urls.append(u)
+
+    for key in ("media_urls", "images"):
+        val = post.get(key)
+        if isinstance(val, list):
+            for item in val:
+                if isinstance(item, str):
+                    add_url(item)
+                elif isinstance(item, dict):
+                    for sub in ("url", "uri", "src", "thumbnail", "photo"):
+                        add_url(item.get(sub))
+
+    media = post.get("media")
+    if isinstance(media, list):
+        for item in media:
+            if isinstance(item, str):
+                add_url(item)
+            elif isinstance(item, dict):
+                media_type = str(item.get("type") or item.get("__typename") or "").lower()
+                if "video" in media_type:
+                    add_url(item.get("thumbnail"))
+                    continue
+                for sub in ("thumbnail", "photo", "image", "url", "uri", "src"):
+                    val = item.get(sub)
+                    if isinstance(val, dict):
+                        add_url(val.get("uri") or val.get("url"))
+                    else:
+                        add_url(val)
+
+    return urls[:MAX_IMAGES_PER_POST]
+
+
+def download_image_as_inline_part(url: str) -> dict[str, Any] | None:
+    try:
+        resp = requests.get(
+            url,
+            timeout=15,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        if not resp.ok:
+            return None
+        content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not content_type.startswith("image/"):
+            return None
+        raw = resp.content
+        if not raw or len(raw) > MAX_IMAGE_BYTES:
+            return None
+        return {
+            "inlineData": {
+                "mimeType": content_type,
+                "data": base64.b64encode(raw).decode("ascii"),
+            }
+        }
+    except requests.RequestException:
+        return None
 
 
 def extract_post_id(post: dict[str, Any]) -> str:
@@ -386,35 +602,51 @@ def analyze_with_gemini(
     created_at: str,
     target_year: int,
     target_month: int,
-) -> list[str] | None:
+    image_parts: list[dict[str, Any]] | None = None,
+    page_label: str = "",
+) -> tuple[list[str], bool] | None:
     today_dz = datetime.now(ALGERIA_TZ).strftime("%Y-%m-%d")
     month_label = ALGERIAN_MONTH_DISPLAY[target_month]
-    accepted_names = " / ".join(MONTH_NAMES[target_month])
+
+    page_hint = f"الصفحة الناشرة: {page_label}\n" if page_label else ""
+    vision_note = (
+        "ملاحظة: مرفق مع هذا المنشور صورة/صور لبيان رسمي؛ اقرأ النص داخل الصورة بدقة واستخرج منه خبر صب المنحة إن وجد.\n"
+        if image_parts
+        else ""
+    )
 
     prompt = (
         "أنت محرر تنبيهات قناة تيليغرام لأخبار صب المنح الجامعية في الجزائر.\n"
         f"تاريخ اليوم: {today_dz}\n"
-        f"تاريخ نشر المنشور: {created_at or 'غير معروف'}\n\n"
+        f"الشهر الحالي: {month_label} {target_year}\n"
+        f"{page_hint}"
+        f"تاريخ نشر المنشور: {created_at or 'غير معروف'}\n"
+        f"{vision_note}\n"
         "نص المنشور:\n"
-        f"{post_text[:4000]}\n\n"
+        f"{(post_text or '(منشور مصوّر بدون نص)')[:4000]}\n\n"
         "المطلوب: أجب بصيغة JSON فقط بهذا الشكل:\n"
-        '{"alerts": ["السطر الأول للتنبيه", ...]}\n\n'
+        '{"alerts": ["السطر الأول للتنبيه", ...], "current_month_disbursed": false}\n\n'
         "أمثلة على الأسلوب المطلوب بالضبط:\n"
-        f'{{"alerts": ["الطارف : تم صب منحة {month_label} بتاريخ 22/{target_month:02d}/{target_year}"]}}\n'
-        f'{{"alerts": ["طلبة عاصمة وسط : تم صب منحة {month_label} ✅\\nالمخلفات قريبا..."]}}\n\n'
+        f'{{"alerts": ["الطارف : تم صب منحة {month_label} بتاريخ 22/{target_month:02d}/{target_year}"], "current_month_disbursed": true}}\n'
+        f'{{"alerts": ["طلبة عاصمة وسط : تم صب منحة {month_label} ✅\\nالمخلفات قريبا..."], "current_month_disbursed": true}}\n\n'
         "القواعد الصارمة:\n"
-        "1. **شرط صب المنحة فقط:** أرسل التنبيه فقط إذا كان الخبر يتعلق مباشرة بـ **صب المنحة الجامعية** أو **المخلفات** أو **تاريخ/موعد الصب** في ولاية أو جامعة أو مديرية خدمات جامعية — بغض النظر عن شهر المنحة المذكور (سواء كان منحة نوفمبر أو ديسمبر أو غيرها أو المخلفات). أي منشور آخر أرجع: {\"alerts\": []}\n"
+        "1. **شرط صب المنحة فقط:** أرسل التنبيه إذا كان الخبر يتعلق مباشرة بـ **صب المنحة الجامعية** أو **تحويلها للحسابات البريدية (CCP)** أو **إرسال القوائم/الحوالات للخزينة أو البريد** أو **تسوية وضعية المنحة** أو **المخلفات** أو **تاريخ/موعد الصب** في ولاية أو جامعة أو مديرية خدمات جامعية — بغض النظر عن شهر المنحة المذكور (سواء منحة نوفمبر أو ديسمبر أو غيرها أو المخلفات). أي منشور آخر أرجع: {\"alerts\": [], \"current_month_disbursed\": false}\n"
         "2. تجاهل تماماً: الإطعام الجامعي، الإقامة، النقل، الامتحانات، البكالوريا، المقترحات البرلمانية، الأخبار الوزارية العامة، الآراء، التهاني، الإعلانات، النكت، والأسئلة بدون معلومة مؤكدة عن الصب.\n"
         "3. احتفظ باسم شهر المنحة كما ورد في المنشور بالضبط (مثلاً منحة نوفمبر أو منحة ديسمبر).\n"
         "4. إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
         "5. ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
         "6. اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
         "7. لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
-        "8. اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى."
+        "8. اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى.\n"
+        f"9. اجعل `current_month_disbursed` تساوي `true` **فقط** إذا أكد المنشور أنه **تم بالفعل صب أو تحويل منحة الشهر الحالي ({month_label} {target_year})** (وليس مجرد وعد قريباً، وليس منحة شهر سابق فقط مثل نوفمبر، وليس مخلفات فقط)."
     )
 
+    user_parts: list[dict[str, Any]] = [{"text": prompt}]
+    if image_parts:
+        user_parts.extend(image_parts)
+
     body = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": user_parts}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
     headers = {
@@ -448,18 +680,20 @@ def analyze_with_gemini(
                 parsed = parse_json_object(text_out)
                 if parsed is None:
                     continue
+                current_disbursed = bool(parsed.get("current_month_disbursed", False))
                 if "alerts" in parsed and isinstance(parsed["alerts"], list):
                     cleaned = [
                         clean_alert_text(str(item))
                         for item in parsed["alerts"]
                         if str(item).strip()
                     ]
-                    return [item for item in cleaned if item]
+                    valid_alerts = [item for item in cleaned if item]
+                    return valid_alerts, (current_disbursed and bool(valid_alerts))
                 if "is_scholarship" in parsed:
                     if bool(parsed["is_scholarship"]) and str(parsed.get("summary") or "").strip():
                         item = clean_alert_text(str(parsed["summary"]))
-                        return [item] if item else []
-                    return []
+                        return ([item] if item else []), False
+                    return [], False
             except requests.RequestException as exc:
                 print(f"Gemini {model} request error: {exc}", flush=True)
                 time.sleep(2)
@@ -505,9 +739,9 @@ def main() -> int:
     target_year, target_month = get_target_year_month(target_month_override)
 
     try:
-        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "3"))))
+        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "5"))))
     except ValueError:
-        results_per_page = 3
+        results_per_page = 5
 
     try:
         lookback_days = max(0, int(os.getenv("LOOKBACK_DAYS", "2")))
@@ -515,15 +749,16 @@ def main() -> int:
         lookback_days = 2
 
     try:
-        max_items = max(1, min(500, int(os.getenv("MAX_ITEMS_PER_RUN", "80"))))
+        max_items = max(1, min(500, int(os.getenv("MAX_ITEMS_PER_RUN", "120"))))
     except ValueError:
-        max_items = 80
+        max_items = 120
 
     test_telegram = env_bool("TEST_TELEGRAM", False)
     seed_first_run = env_bool("SEED_FIRST_RUN", True)
     send_existing = env_bool("SEND_EXISTING", False)
     debug_dump = env_bool("DEBUG_DUMP", False)
     only_new = env_bool("APIFY_ONLY_NEW", True) and not send_existing and not debug_dump
+    has_pages_override = bool(os.getenv("PAGES_OVERRIDE", "").strip())
 
     if not telegram_token and not debug_dump:
         print("ERROR: TELEGRAM_BOT_TOKEN is missing.", file=sys.stderr)
@@ -542,14 +777,34 @@ def main() -> int:
         print("ERROR: APIFY_TOKEN is missing.", file=sys.stderr)
         return 1
 
-    pages = load_pages()
-    if not pages:
+    page_entries = load_pages_config()
+    if not page_entries:
         print("No Facebook pages found in pages.txt yet. Nothing to check.")
         return 0
 
     state = load_state()
     seen_set = set(state["seen_ids"])
     sent_set = set(state["sent_ids"])
+    month_key = f"{target_year}-{target_month:02d}"
+    muted_for_month = set(state["muted_pages"].get(month_key, []))
+
+    apply_mute_filter = not send_existing and not debug_dump and not has_pages_override
+    if apply_mute_filter and muted_for_month:
+        active_entries = [
+            entry
+            for entry in page_entries
+            if entry["always"] or entry["url"] not in muted_for_month
+        ]
+        muted_count = len(page_entries) - len(active_entries)
+        if muted_count > 0:
+            print(
+                f"Muted {muted_count} page(s) for {month_key} (already disbursed); "
+                f"checking {len(active_entries)} active page(s)."
+            )
+    else:
+        active_entries = page_entries
+
+    active_pages = [entry["url"] for entry in active_entries]
 
     if re.fullmatch(r"\d{4}-\d{2}", only_month):
         published_after = f"{only_month}-01"
@@ -560,36 +815,56 @@ def main() -> int:
     else:
         published_after = ""
 
-    print(
-        f"Actor={actor_id} | onlyNew={only_new} | maxItems={max_items} | "
-        f"Target={ALGERIAN_MONTH_DISPLAY[target_month]} {target_year} | "
-        f"Fetching latest {results_per_page} posts for {len(pages)} page(s)"
-        + (f" (since={published_after})" if published_after else "")
-        + (f" (month={only_month})" if only_month else "")
-        + "..."
-    )
-    posts = fetch_posts_from_apify(
-        apify_token=apify_token,
-        pages=pages,
-        results_per_page=results_per_page,
-        actor_id=actor_id,
-        published_after=published_after,
-        only_new=only_new,
-        monitor_name="elminha-tracker",
-        max_items=max_items,
-    )
-    print(f"Fetched {len(posts)} post row(s) from Apify.")
+    fetched_posts: list[dict[str, Any]] = []
+    if active_pages:
+        print(
+            f"Actor={actor_id} | onlyNew={only_new} | maxItems={max_items} | "
+            f"Target={ALGERIAN_MONTH_DISPLAY[target_month]} {target_year} | "
+            f"Fetching latest {results_per_page} posts for {len(active_pages)} page(s)"
+            + (f" (since={published_after})" if published_after else "")
+            + (f" (month={only_month})" if only_month else "")
+            + "..."
+        )
+        fetched_posts = fetch_posts_from_apify(
+            apify_token=apify_token,
+            pages=active_pages,
+            results_per_page=results_per_page,
+            actor_id=actor_id,
+            published_after=published_after,
+            only_new=only_new,
+            monitor_name="elminha-tracker",
+            max_items=max_items,
+        )
+        print(f"Fetched {len(fetched_posts)} post row(s) from Apify.")
+    else:
+        print(f"All pages are muted for {month_key}. Skipping Apify fetch.")
 
-    month_key = f"{target_year}-{target_month:02d}"
     if not debug_dump:
         state["monthly_fetched"][month_key] = (
-            state["monthly_fetched"].get(month_key, 0) + len(posts)
+            state["monthly_fetched"].get(month_key, 0) + len(fetched_posts)
         )
         est_cost = state["monthly_fetched"][month_key] * 0.00099
         print(
             f"Monthly usage ({month_key}): {state['monthly_fetched'][month_key]} posts "
             f"(~${est_cost:.3f} of $5.00 free credit)."
         )
+
+    # Merge any previously deferred pending_posts (free of Apify cost) with newly fetched posts.
+    pending_by_id: dict[str, dict[str, Any]] = {
+        str(p["id"]): p for p in state.get("pending_posts", []) if p.get("id")
+    }
+    combined_by_id: dict[str, dict[str, Any]] = {}
+    if not debug_dump and not has_pages_override:
+        for pid, pdata in pending_by_id.items():
+            combined_by_id[pid] = pdata
+    for post in fetched_posts:
+        pid = extract_post_id(post)
+        if pid:
+            combined_by_id[pid] = post
+
+    posts = list(combined_by_id.values())
+    if pending_by_id and not debug_dump and not has_pages_override:
+        print(f"Queued {len(pending_by_id)} deferred post(s) for retry.")
 
     # Process oldest-first so alerts arrive in chronological order.
     posts.sort(key=extract_post_created_at)
@@ -600,11 +875,13 @@ def main() -> int:
             created = extract_post_created_at(post)[:16]
             text = " ".join(extract_post_text(post).split())
             pinned = bool(post.get("isPinned"))
-            media = post.get("media") if isinstance(post.get("media"), list) else []
+            imgs = extract_post_image_urls(post)
+            page_entry = match_post_to_page(post, page_entries)
+            page_tag = (page_entry["label"] or page_entry["url"]) if page_entry else "?"
             status = "SENT" if pid in sent_set else ("SEEN" if pid in seen_set else "NEW")
             print(
-                f"[{idx:02d}] {status} | pinned={pinned} | {pid} | {created} | "
-                f"media={len(media)} | {text[:220]}",
+                f"[{idx:02d}] {status} | pinned={pinned} | {page_tag} | {pid} | {created} | "
+                f"imgs={len(imgs)} | {text[:200]}",
                 flush=True,
             )
         return 0
@@ -630,12 +907,14 @@ def main() -> int:
         if not post_id:
             continue
 
-        # In normal mode skip anything already seen.
+        is_pending_retry = post_id in pending_by_id
+
+        # In normal mode skip anything already seen (unless it is a pending retry).
         # In backfill/send_existing mode only skip posts we already sent alerts for.
         if send_existing:
             if post_id in sent_set:
                 continue
-        elif post_id in seen_set:
+        elif post_id in seen_set and not is_pending_retry:
             continue
 
         created_at = extract_post_created_at(post)
@@ -644,20 +923,65 @@ def main() -> int:
 
         posts_checked += 1
         post_text = extract_post_text(post)
+        image_urls = extract_post_image_urls(post)
+        page_entry = match_post_to_page(post, page_entries)
+        page_label = page_entry["label"] if page_entry else ""
 
-        if post_text:
+        if post_text or (image_urls and gemini_key):
+            current_month_disbursed = False
             if gemini_key:
+                image_parts: list[dict[str, Any]] = []
+                if image_urls and (not post_text or len(post_text) < SHORT_TEXT_VISION_THRESHOLD):
+                    for img_url in image_urls:
+                        part = download_image_as_inline_part(img_url)
+                        if part:
+                            image_parts.append(part)
+                    if image_parts:
+                        print(
+                            f"Analyzing post {post_id} with {len(image_parts)} image(s) via Gemini Vision...",
+                            flush=True,
+                        )
+                if not post_text and not image_parts:
+                    print(f"Skipped post {post_id} (empty text and unreadable image).")
+                    if is_pending_retry:
+                        pending_by_id.pop(post_id, None)
+                        state["pending_posts"] = list(pending_by_id.values())
+                    if post_id not in seen_set:
+                        seen_set.add(post_id)
+                        state["seen_ids"].append(post_id)
+                    save_state(state)
+                    continue
+
                 if posts_checked > 1:
                     time.sleep(1.0)
-                alerts = analyze_with_gemini(
-                    gemini_key, post_text, created_at, target_year, target_month
+                result = analyze_with_gemini(
+                    gemini_key,
+                    post_text,
+                    created_at,
+                    target_year,
+                    target_month,
+                    image_parts=image_parts or None,
+                    page_label=page_label,
                 )
-                if alerts is None:
+                if result is None:
                     print(
                         f"Deferred post {post_id} ({created_at[:10]}): "
-                        "Gemini temporarily unavailable, will retry next run."
+                        "Gemini temporarily unavailable, saved to pending_posts for next run."
                     )
+                    pending_by_id[post_id] = {
+                        "id": post_id,
+                        "text": post_text[:4000],
+                        "createdAt": created_at,
+                        "pageUrl": page_entry["url"] if page_entry else "",
+                        "media_urls": image_urls,
+                    }
+                    state["pending_posts"] = list(pending_by_id.values())
+                    save_state(state)
                     continue
+                alerts, current_month_disbursed = result
+                if is_pending_retry:
+                    pending_by_id.pop(post_id, None)
+                    state["pending_posts"] = list(pending_by_id.values())
             else:
                 alerts = analyze_with_keywords(post_text, target_month)
 
@@ -673,6 +997,19 @@ def main() -> int:
                 if post_id not in sent_set:
                     sent_set.add(post_id)
                     state["sent_ids"].append(post_id)
+
+                if (
+                    current_month_disbursed
+                    and page_entry
+                    and not page_entry["always"]
+                ):
+                    month_muted = state["muted_pages"].setdefault(month_key, [])
+                    if page_entry["url"] not in month_muted:
+                        month_muted.append(page_entry["url"])
+                        print(
+                            f"Muted page '{page_label or page_entry['url']}' for {month_key} "
+                            "(current month scholarship disbursed; will resume next month)."
+                        )
             else:
                 print(
                     f"Skipped post {post_id} ({created_at[:10]}): "

@@ -20,10 +20,10 @@ on:
         type: boolean
         default: false
       posts_per_page:
-        description: "عدد آخر المنشورات لكل صفحة (افتراضي: 3)"
+        description: "عدد آخر المنشورات لكل صفحة (افتراضي: 5)"
         required: false
         type: string
-        default: "3"
+        default: "5"
       only_month:
         description: "حصر المنشورات بشهر محدد مثل 2026-12 (اتركه فارغاً للشهر الحالي تلقائياً)"
         required: false
@@ -70,8 +70,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           APIFY_ACTOR_ID: "laptime~facebook-posts-scraper"
           APIFY_ONLY_NEW: "true"
-          POSTS_PER_PAGE: ${{ inputs.posts_per_page || '3' }}
-          MAX_ITEMS_PER_RUN: "80"
+          POSTS_PER_PAGE: ${{ inputs.posts_per_page || '5' }}
+          MAX_ITEMS_PER_RUN: "120"
           LOOKBACK_DAYS: "2"
           ONLY_MONTH: ${{ inputs.only_month || '' }}
           PAGES_OVERRIDE: ${{ inputs.pages_override || '' }}
