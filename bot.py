@@ -623,12 +623,23 @@ def fetch_posts_with_cookies(
 
         // Collect message text including colored-background posts, excluding comments
         const textParts = [];
+        const addText = (raw) => {
+          const t = (raw || '').trim();
+          if (!t) return;
+          for (let i = 0; i < textParts.length; i++) {
+            if (textParts[i] === t || textParts[i].includes(t)) return;
+            if (t.includes(textParts[i])) {
+              textParts[i] = t;
+              return;
+            }
+          }
+          textParts.push(t);
+        };
         const msgNodes = art.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
         if (msgNodes.length > 0) {
           for (const n of msgNodes) {
             if (isInsideComment(n)) continue;
-            const t = (n.innerText || '').trim();
-            if (t && !textParts.includes(t)) textParts.push(t);
+            addText(n.innerText);
           }
         }
         if (textParts.length === 0) {
@@ -636,7 +647,7 @@ def fetch_posts_with_cookies(
           for (const n of dirNodes) {
             if (isInsideComment(n) || n.closest('[role="button"]')) continue;
             const t = (n.innerText || '').trim();
-            if (t.length >= 15 && !textParts.includes(t)) textParts.push(t);
+            if (t.length >= 15) addText(t);
           }
         }
         const text = textParts.join('\\n').trim();
@@ -1432,7 +1443,7 @@ def main() -> int:
         cookie_posts, failed_cookie_pages = fetch_posts_with_cookies(
             cookies_json=fb_cookies_json,
             pages=cookie_urls,
-            results_per_page=results_per_page,
+            results_per_page=max(results_per_page, 8),
         )
         if failed_cookie_pages:
             failed_set = set(failed_cookie_pages)
