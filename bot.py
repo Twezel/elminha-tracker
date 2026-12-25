@@ -52,17 +52,30 @@ ALGERIAN_MONTH_DISPLAY: dict[int, str] = {
 
 SCHOLARSHIP_KEYWORDS = (
     "منحة",
-    "منح",
     "المنحة",
-    "المنح",
+    "المنح الجامعية",
     "مخلفات",
     "بورس",
     "لابورس",
     "bourse",
     "bourses",
-    "scholarship",
-    "scholarships",
-    "candidature",
+)
+
+DISBURSEMENT_KEYWORDS = (
+    "صب",
+    "صبت",
+    "تصب",
+    "دفع",
+    "تحويل",
+    "حساباتكم",
+    "حسابات",
+    "مخلفات",
+    "رزنامة",
+    "موعد",
+    "تاريخ",
+    "versée",
+    "versement",
+    "virement",
 )
 
 
@@ -395,8 +408,8 @@ def analyze_with_gemini(
         f"(أو منحة {month_label} مع المخلفات، أو منحة عامة نُشرت هذا الشهر بدون تحديد شهر قديم).\n"
         f"2. **تجاهل الأشهر السابقة:** إذا كان المنشور يخص فقط أشهراً سابقة (مثلاً أكتوبر أو نوفمبر وحدهما دون ذكر {month_label})، "
         "أرجع: {\"alerts\": []}\n"
-        "3. إذا لم يكن المنشور عن صدور/صب/تاريخ/مخلفات/تسجيل/نتائج منحة جامعية، أرجع: {\"alerts\": []}\n"
-        "4. تجاهل التهاني، الإعلانات التجارية، النكت، الأخبار العامة (مثل الحديث عن زيادات أو قرارات دون موعد صب)، والأسئلة بدون معلومة.\n"
+        "3. **شرط صب المنحة فقط:** أرسل التنبيه فقط إذا كان الخبر يتعلق مباشرة بـ **صب المنحة الجامعية** أو **المخلفات** أو **تاريخ/موعد الصب** في ولاية أو جامعة أو مديرية خدمات جامعية. أي منشور آخر أرجع: {\"alerts\": []}\n"
+        "4. تجاهل تماماً: الإطعام الجامعي، الإقامة، النقل، الامتحانات، البكالوريا، المقترحات البرلمانية، الأخبار الوزارية العامة، الآراء، التهاني، الإعلانات، النكت، والأسئلة بدون معلومة مؤكدة عن الصب.\n"
         "5. إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
         "6. ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
         "7. اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
@@ -420,7 +433,7 @@ def analyze_with_gemini(
         )
         for attempt in range(2):
             try:
-                resp = requests.post(url, headers=headers, json=body, timeout=60)
+                resp = requests.post(url, headers=headers, json=body, timeout=30)
                 if resp.status_code in (429, 503):
                     time.sleep(2 ** (attempt + 1))
                     continue
@@ -467,6 +480,8 @@ def _mentions_month_name(lowered_text: str, name: str) -> bool:
 def analyze_with_keywords(post_text: str, target_month: int) -> list[str]:
     lowered = post_text.lower()
     if not any(kw.lower() in lowered for kw in SCHOLARSHIP_KEYWORDS):
+        return []
+    if not any(kw.lower() in lowered for kw in DISBURSEMENT_KEYWORDS):
         return []
 
     target_names = MONTH_NAMES[target_month]
@@ -647,12 +662,17 @@ def main() -> int:
         post_text = extract_post_text(post)
 
         if post_text:
-            alerts = None
             if gemini_key:
                 alerts = analyze_with_gemini(
                     gemini_key, post_text, created_at, target_year, target_month
                 )
-            if alerts is None:
+                if alerts is None:
+                    print(
+                        f"Deferred post {post_id} ({created_at[:10]}): "
+                        "Gemini temporarily unavailable, will retry next run."
+                    )
+                    continue
+            else:
                 alerts = analyze_with_keywords(post_text, target_month)
 
             if alerts:
