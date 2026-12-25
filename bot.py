@@ -204,6 +204,8 @@ def _empty_state() -> dict[str, Any]:
         "monthly_fetched": {},
         "muted_pages": {},
         "pending_posts": [],
+        "monthly_summary": {},
+        "summary_message_ids": {},
     }
 
 
@@ -217,6 +219,8 @@ def load_state() -> dict[str, Any]:
         monthly_fetched = data.get("monthly_fetched", {})
         muted_pages = data.get("muted_pages", {})
         pending_posts = data.get("pending_posts", [])
+        monthly_summary = data.get("monthly_summary", {})
+        summary_message_ids = data.get("summary_message_ids", {})
         if not isinstance(seen_ids, list):
             seen_ids = []
         if not isinstance(sent_ids, list):
@@ -227,11 +231,29 @@ def load_state() -> dict[str, Any]:
             muted_pages = {}
         if not isinstance(pending_posts, list):
             pending_posts = []
+        if not isinstance(monthly_summary, dict):
+            monthly_summary = {}
+        if not isinstance(summary_message_ids, dict):
+            summary_message_ids = {}
         clean_muted: dict[str, list[str]] = {}
         for month_k, urls in muted_pages.items():
             if isinstance(urls, list):
                 clean_muted[str(month_k)] = [str(u) for u in urls if str(u).strip()]
         clean_pending = [p for p in pending_posts if isinstance(p, dict) and p.get("id")]
+        clean_summary: dict[str, dict[str, str]] = {}
+        for month_k, rec in monthly_summary.items():
+            if isinstance(rec, dict):
+                clean_summary[str(month_k)] = {
+                    str(loc): str(dt)
+                    for loc, dt in rec.items()
+                    if str(loc).strip() and str(dt).strip()
+                }
+        clean_msg_ids: dict[str, int] = {}
+        for month_k, mid in summary_message_ids.items():
+            try:
+                clean_msg_ids[str(month_k)] = int(mid)
+            except (TypeError, ValueError):
+                continue
         return {
             "initialized": bool(data.get("initialized", False)),
             "seen_ids": [str(x) for x in seen_ids],
@@ -239,6 +261,8 @@ def load_state() -> dict[str, Any]:
             "monthly_fetched": {str(k): int(v) for k, v in monthly_fetched.items()},
             "muted_pages": clean_muted,
             "pending_posts": clean_pending[-MAX_PENDING_POSTS:],
+            "monthly_summary": clean_summary,
+            "summary_message_ids": clean_msg_ids,
         }
     except (json.JSONDecodeError, OSError, ValueError):
         return _empty_state()
@@ -249,16 +273,24 @@ def save_state(state: dict[str, Any]) -> None:
     sent_ids = state.get("sent_ids", [])
     pending_posts = state.get("pending_posts", [])
     muted_pages = state.get("muted_pages", {})
+    monthly_summary = state.get("monthly_summary", {})
+    summary_message_ids = state.get("summary_message_ids", {})
     if len(seen_ids) > MAX_SEEN_IDS:
         seen_ids = seen_ids[-MAX_SEEN_IDS:]
     if len(sent_ids) > MAX_SEEN_IDS:
         sent_ids = sent_ids[-MAX_SEEN_IDS:]
     if len(pending_posts) > MAX_PENDING_POSTS:
         pending_posts = pending_posts[-MAX_PENDING_POSTS:]
-    # Keep only the 3 most recent months in muted_pages so old months prune automatically.
+    # Keep only the 3 most recent months in monthly maps so old months prune automatically.
     if isinstance(muted_pages, dict) and len(muted_pages) > 3:
         recent_keys = sorted(muted_pages.keys())[-3:]
         muted_pages = {k: muted_pages[k] for k in recent_keys}
+    if isinstance(monthly_summary, dict) and len(monthly_summary) > 3:
+        recent_keys = sorted(monthly_summary.keys())[-3:]
+        monthly_summary = {k: monthly_summary[k] for k in recent_keys}
+    if isinstance(summary_message_ids, dict) and len(summary_message_ids) > 3:
+        recent_keys = sorted(summary_message_ids.keys())[-3:]
+        summary_message_ids = {k: summary_message_ids[k] for k in recent_keys}
     payload = {
         "initialized": bool(state.get("initialized", False)),
         "seen_ids": seen_ids,
@@ -266,6 +298,8 @@ def save_state(state: dict[str, Any]) -> None:
         "monthly_fetched": state.get("monthly_fetched", {}),
         "muted_pages": muted_pages,
         "pending_posts": pending_posts,
+        "monthly_summary": monthly_summary,
+        "summary_message_ids": summary_message_ids,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     tmp_path = STATE_FILE.with_suffix(".tmp")
@@ -276,7 +310,7 @@ def save_state(state: dict[str, Any]) -> None:
     tmp_path.replace(STATE_FILE)
 
 
-def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
+def send_telegram_message(bot_token: str, chat_id: str, text: str) -> int | None:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     resp = requests.post(
         url,
@@ -294,6 +328,31 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
     data = resp.json()
     if not data.get("ok"):
         raise RuntimeError(f"Telegram returned ok=false: {data}")
+    result = data.get("result")
+    if isinstance(result, dict) and result.get("message_id") is not None:
+        return int(result["message_id"])
+    return None
+
+
+def delete_telegram_message(bot_token: str, chat_id: str, message_id: int) -> bool:
+    url = f"https://api.telegram.org/bot{bot_token}/deleteMessage"
+    try:
+        resp = requests.post(
+            url,
+            json={"chat_id": chat_id, "message_id": int(message_id)},
+            timeout=20,
+        )
+        if resp.ok and resp.json().get("ok"):
+            return True
+        print(
+            f"Could not delete previous summary message {message_id} "
+            f"({resp.status_code}): {resp.text[:200]}",
+            flush=True,
+        )
+        return False
+    except requests.RequestException as exc:
+        print(f"Error deleting previous summary message {message_id}: {exc}", flush=True)
+        return False
 
 
 def build_apify_payload(
@@ -939,6 +998,139 @@ def format_alert_message(alert_text: str) -> str:
     return f"🚨 {cleaned}"
 
 
+def _norm_ar(text: str) -> str:
+    s = re.sub(r"[\(\)\[\]\-–—_،,.:/]+", " ", str(text or "")).strip().lower()
+    s = re.sub(r"[أإآ]", "ا", s)
+    s = s.replace("ة", "ه").replace("ى", "ي")
+    s = re.sub(r"\bعاصمه\b", "جزائر", s)
+    s = re.sub(r"\bالعاصمه\b", "جزائر", s)
+    tokens = [re.sub(r"^ال", "", tok) for tok in s.split() if tok]
+    return " ".join(tokens)
+
+
+def _format_ddmmyyyy(created_at: str) -> str:
+    if created_at:
+        try:
+            iso = created_at.replace("Z", "+00:00")
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(ALGERIA_TZ).strftime("%d/%m/%Y")
+        except ValueError:
+            m = re.match(r"(\d{4})-(\d{2})-(\d{2})", created_at)
+            if m:
+                return f"{m.group(3)}/{m.group(2)}/{m.group(1)}"
+    return datetime.now(ALGERIA_TZ).strftime("%d/%m/%Y")
+
+
+def extract_summary_entry(
+    alert_text: str,
+    created_at: str,
+    tracked_labels: list[str],
+    fallback_label: str = "",
+) -> tuple[str, str]:
+    """Extract canonical (location_label, DD/MM/YYYY) from a formatted alert line."""
+    cleaned = clean_alert_text(alert_text)
+    first_line = cleaned.splitlines()[0] if cleaned else ""
+    raw_loc = ""
+    if ":" in first_line:
+        raw_loc = first_line.split(":", 1)[0].strip()
+    raw_loc = re.sub(
+        r"^(?:طلبة|طالبات|ولاية|مديرية الخدمات الجامعية|مديرية|إقامة|اقامة)\s+",
+        "",
+        raw_loc,
+    ).strip()
+    if not raw_loc:
+        raw_loc = fallback_label.strip()
+
+    # Match to a canonical tracked label from pages.txt when possible.
+    canonical = raw_loc
+    norm_loc = _norm_ar(raw_loc)
+    if norm_loc and tracked_labels:
+        for lbl in tracked_labels:
+            if _norm_ar(lbl) == norm_loc:
+                canonical = lbl
+                break
+        else:
+            # Partial match if single unique tracked label matches the normalized tokens
+            loc_tokens = set(norm_loc.split())
+            matches = [
+                lbl
+                for lbl in tracked_labels
+                if loc_tokens and set(_norm_ar(lbl).split()).issubset(loc_tokens)
+            ]
+            if len(matches) == 1:
+                canonical = matches[0]
+            else:
+                matches_rev = [
+                    lbl
+                    for lbl in tracked_labels
+                    if loc_tokens and loc_tokens.issubset(set(_norm_ar(lbl).split()))
+                ]
+                if len(matches_rev) == 1:
+                    canonical = matches_rev[0]
+
+    date_match = re.search(r"\b(\d{1,2}/\d{1,2}/\d{4})\b", cleaned)
+    if date_match:
+        parts = date_match.group(1).split("/")
+        date_str = f"{int(parts[0]):02d}/{int(parts[1]):02d}/{parts[2]}"
+    else:
+        date_str = _format_ddmmyyyy(created_at)
+
+    return canonical, date_str
+
+
+def build_summary_message(
+    target_year: int,
+    target_month: int,
+    tracked_labels: list[str],
+    month_records: dict[str, str],
+    newly_added: list[str],
+) -> str:
+    """Build the full monthly disbursement summary with newly added wilayas at the bottom."""
+    month_label = ALGERIAN_MONTH_DISPLAY[target_month]
+    header = f"📊 ملخص صب المنحة الجامعية — {month_label} {target_year}"
+
+    new_ordered: list[str] = []
+    for key in newly_added:
+        if key and key in month_records and key not in new_ordered:
+            new_ordered.append(key)
+    new_set = set(new_ordered)
+
+    lines: list[str] = [header, ""]
+    seen_labels: set[str] = set()
+
+    # 1. All tracked DOU labels from pages.txt (except newly added ones, which go at the bottom)
+    for lbl in tracked_labels:
+        if not lbl or lbl in seen_labels:
+            continue
+        seen_labels.add(lbl)
+        if lbl in new_set:
+            continue
+        if lbl in month_records:
+            lines.append(f"✅ {lbl} : {month_records[lbl]}")
+        else:
+            lines.append(f"⏳ {lbl} : لم تتم بعد")
+
+    # 2. Any additional disbursed wilayas not listed in pages.txt (e.g., from general pages)
+    for lbl, dt in month_records.items():
+        if lbl in seen_labels or lbl in new_set:
+            continue
+        seen_labels.add(lbl)
+        lines.append(f"✅ {lbl} : {dt}")
+
+    # 3. Newly disbursed wilaya(s) highlighted at the bottom
+    if new_ordered:
+        lines.append("")
+        for lbl in new_ordered:
+            lines.append(f"🆕 {lbl} : {month_records[lbl]}")
+
+    msg = "\n".join(lines).strip()
+    if len(msg) > 4000:
+        msg = msg[:3997].rstrip() + "..."
+    return msg
+
+
 def analyze_with_gemini(
     api_key: str,
     post_text: str,
@@ -1273,6 +1465,18 @@ def main() -> int:
 
     alerts_sent = 0
     posts_checked = 0
+    all_file_entries = (
+        _parse_pages_lines(PAGES_FILE.read_text(encoding="utf-8").splitlines())
+        if PAGES_FILE.exists()
+        else []
+    )
+    tracked_labels = [
+        entry["label"]
+        for entry in all_file_entries
+        if not entry["always"] and entry["label"]
+    ]
+    newly_disbursed_keys: list[str] = []
+    deleted_old_summary = False
 
     for post in posts:
         post_id = extract_post_id(post)
@@ -1368,6 +1572,16 @@ def main() -> int:
                 alerts = analyze_with_keywords(post_text, target_month)
 
             if alerts:
+                # Delete the previous summary message before posting new alert(s).
+                old_summary_id = state["summary_message_ids"].get(month_key)
+                if old_summary_id and not deleted_old_summary:
+                    if delete_telegram_message(telegram_token, chat_id, old_summary_id):
+                        print(f"Deleted previous summary message {old_summary_id}.")
+                    state["summary_message_ids"].pop(month_key, None)
+                    deleted_old_summary = True
+                    save_state(state)
+
+                month_records = state["monthly_summary"].setdefault(month_key, {})
                 for alert_text in alerts:
                     message = format_alert_message(alert_text)
                     if not message:
@@ -1375,6 +1589,16 @@ def main() -> int:
                     send_telegram_message(telegram_token, chat_id, message)
                     alerts_sent += 1
                     print(f"Alert sent for post {post_id}: {message}")
+                    loc_key, date_str = extract_summary_entry(
+                        alert_text,
+                        created_at,
+                        tracked_labels,
+                        fallback_label=page_label if (page_entry and not page_entry["always"]) else "",
+                    )
+                    if loc_key:
+                        month_records[loc_key] = date_str
+                        if loc_key not in newly_disbursed_keys:
+                            newly_disbursed_keys.append(loc_key)
                     time.sleep(1.0)
                 if post_id not in sent_set:
                     sent_set.add(post_id)
@@ -1404,6 +1628,20 @@ def main() -> int:
             seen_set.add(post_id)
             state["seen_ids"].append(post_id)
         save_state(state)
+
+    if alerts_sent > 0 and newly_disbursed_keys:
+        month_records = state["monthly_summary"].setdefault(month_key, {})
+        summary_text = build_summary_message(
+            target_year=target_year,
+            target_month=target_month,
+            tracked_labels=tracked_labels,
+            month_records=month_records,
+            newly_added=newly_disbursed_keys,
+        )
+        new_summary_id = send_telegram_message(telegram_token, chat_id, summary_text)
+        if new_summary_id is not None:
+            state["summary_message_ids"][month_key] = new_summary_id
+            print(f"Published updated summary message {new_summary_id} for {month_key}.")
 
     if not state["initialized"]:
         state["initialized"] = True
