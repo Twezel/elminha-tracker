@@ -499,42 +499,62 @@ def fetch_posts_with_cookies(
 
     extract_js = """
     (limit) => {
-      const articles = Array.from(document.querySelectorAll('div[role="article"]'));
+      const commentRe = /^(comment|reply|commentaire|r[eé]ponse|تعليق|رد)/i;
+      let candidates = Array.from(document.querySelectorAll('div[aria-posinset]'));
+      if (candidates.length === 0) {
+        candidates = Array.from(document.querySelectorAll('div[role="article"]'));
+      }
       const results = [];
       const seen = new Set();
-      for (const art of articles) {
+      for (const art of candidates) {
         if (results.length >= limit) break;
-        // Skip nested comment articles
-        if (art.parentElement && art.parentElement.closest('div[role="article"]')) continue;
+        const label = (art.getAttribute('aria-label') || '').trim();
+        if (commentRe.test(label)) continue;
+        if (art.parentElement && art.parentElement.closest('div[aria-posinset]')) continue;
 
         let postUrl = '';
         const links = Array.from(art.querySelectorAll('a[href]'));
         for (const a of links) {
+          if (a.closest('[aria-label^="Comment"], [aria-label^="Reply"], [aria-label^="تعليق"], [aria-label^="Commentaire"]')) continue;
           const href = a.href || '';
           if (
             href.includes('/posts/') ||
             href.includes('story_fbid=') ||
+            href.includes('pfbid') ||
             href.includes('/permalink/') ||
-            href.includes('/photo')
+            href.includes('/photo') ||
+            href.includes('/videos/')
           ) {
             postUrl = href.split('&__cft__')[0].split('?__cft__')[0];
             break;
           }
         }
 
-        // Collect message text including colored-background posts
+        const isInsideComment = (el) => {
+          let cur = el;
+          while (cur && cur !== art) {
+            const al = (cur.getAttribute && cur.getAttribute('aria-label')) || '';
+            if (commentRe.test(al)) return true;
+            if (cur.tagName === 'FORM') return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        };
+
+        // Collect message text including colored-background posts, excluding comments
         const textParts = [];
         const msgNodes = art.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
         if (msgNodes.length > 0) {
           for (const n of msgNodes) {
+            if (isInsideComment(n)) continue;
             const t = (n.innerText || '').trim();
             if (t && !textParts.includes(t)) textParts.push(t);
           }
         }
         if (textParts.length === 0) {
-          const dirNodes = art.querySelectorAll('div[dir="auto"], span[dir="auto"]');
+          const dirNodes = art.querySelectorAll('div[dir="auto"]');
           for (const n of dirNodes) {
-            if (n.closest('form') || n.closest('[role="button"]')) continue;
+            if (isInsideComment(n) || n.closest('[role="button"]')) continue;
             const t = (n.innerText || '').trim();
             if (t.length >= 15 && !textParts.includes(t)) textParts.push(t);
           }
@@ -543,6 +563,7 @@ def fetch_posts_with_cookies(
 
         const imgs = [];
         for (const img of art.querySelectorAll('img[src]')) {
+          if (isInsideComment(img)) continue;
           const src = img.src || '';
           const w = img.naturalWidth || img.width || 0;
           const h = img.naturalHeight || img.height || 0;
@@ -566,12 +587,25 @@ def fetch_posts_with_cookies(
     }
     """
 
+    # Force Arabic locale so Facebook does not auto-translate Arabic posts into English.
+    cookies = [c for c in cookies if c["name"] != "locale"]
+    cookies.append(
+        {
+            "name": "locale",
+            "value": "ar_AR",
+            "domain": ".facebook.com",
+            "path": "/",
+            "secure": True,
+            "sameSite": "Lax",
+        }
+    )
+
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(
                 viewport={"width": 1366, "height": 900},
-                locale="fr-FR",
+                locale="ar-DZ",
                 user_agent=(
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -585,7 +619,7 @@ def fetch_posts_with_cookies(
                     time.sleep(3.0)
                 try:
                     page.goto(page_url, wait_until="domcontentloaded", timeout=45000)
-                    page.wait_for_timeout(3500)
+                    page.wait_for_timeout(4000)
 
                     current_url = page.url.lower()
                     if any(flag in current_url for flag in ("/login", "/checkpoint", "/recover")):
@@ -607,10 +641,10 @@ def fetch_posts_with_cookies(
                         break
 
                     # Scroll gently to load latest posts
-                    scrolls = max(2, min(6, results_per_page // 2))
+                    scrolls = max(3, min(8, results_per_page))
                     for _ in range(scrolls):
-                        page.evaluate("window.scrollBy(0, 1200)")
-                        page.wait_for_timeout(1800)
+                        page.evaluate("window.scrollBy(0, 1400)")
+                        page.wait_for_timeout(1600)
 
                     # Expand "See more" buttons if visible
                     for btn_text in ("عرض المزيد", "Voir plus", "See more"):
