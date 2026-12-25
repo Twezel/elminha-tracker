@@ -112,10 +112,16 @@ def normalize_page_url(url: str) -> str:
 
 
 def load_pages() -> list[str]:
-    if not PAGES_FILE.exists():
-        return []
+    override = os.getenv("PAGES_OVERRIDE", "").strip()
+    if override:
+        raw_lines = re.split(r"[\n,]+", override)
+    else:
+        if not PAGES_FILE.exists():
+            return []
+        raw_lines = PAGES_FILE.read_text(encoding="utf-8").splitlines()
+
     pages: list[str] = []
-    for line in PAGES_FILE.read_text(encoding="utf-8").splitlines():
+    for line in raw_lines:
         cleaned = line.strip()
         if not cleaned or cleaned.startswith("#"):
             continue
@@ -451,15 +457,22 @@ def analyze_with_gemini(
     return None
 
 
+def _mentions_month_name(lowered_text: str, name: str) -> bool:
+    token = name.lower()
+    if token.isascii() or re.search(r"[a-z]", token):
+        return bool(re.search(rf"(?<!\w){re.escape(token)}(?!\w)", lowered_text))
+    return token in lowered_text
+
+
 def analyze_with_keywords(post_text: str, target_month: int) -> list[str]:
     lowered = post_text.lower()
     if not any(kw.lower() in lowered for kw in SCHOLARSHIP_KEYWORDS):
         return []
 
     target_names = MONTH_NAMES[target_month]
-    mentions_target = any(name.lower() in lowered for name in target_names)
+    mentions_target = any(_mentions_month_name(lowered, name) for name in target_names)
     mentions_other = any(
-        name.lower() in lowered
+        _mentions_month_name(lowered, name)
         for m, names in MONTH_NAMES.items()
         if m != target_month
         for name in names

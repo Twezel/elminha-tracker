@@ -2,10 +2,11 @@ name: Elminha Tracker Bot
 
 on:
   schedule:
-    # يعمل كل 30 دقيقة نهاراً (08:00 - 21:30 بتوقيت الجزائر) + فحص ليلي (00:00)
+    # يعمل كل 30 دقيقة نهاراً (08:12 - 21:42 بتوقيت الجزائر) + فحص ليلي (00:17)
+    # اختيار دقائق غير مزدحمة (:12 و :42) لتفادي تأخير خوادم GitHub Actions
     # مع خاصية onlyNew في Apify لا يُدفع ثمن نفس المنشور مرتين أبداً
-    - cron: "*/30 7-20 * * *"
-    - cron: "0 23 * * *"
+    - cron: "12,42 7-20 * * *"
+    - cron: "17 23 * * *"
   workflow_dispatch:
     inputs:
       test_telegram:
@@ -25,6 +26,11 @@ on:
         default: "3"
       only_month:
         description: "حصر المنشورات بشهر محدد مثل 2026-12 (اتركه فارغاً للشهر الحالي تلقائياً)"
+        required: false
+        type: string
+        default: ""
+      pages_override:
+        description: "روابط صفحات محددة للفحص فقط (اختياري، مفصولة بفاصلة)"
         required: false
         type: string
         default: ""
@@ -68,6 +74,7 @@ jobs:
           MAX_ITEMS_PER_RUN: "80"
           LOOKBACK_DAYS: "2"
           ONLY_MONTH: ${{ inputs.only_month || '' }}
+          PAGES_OVERRIDE: ${{ inputs.pages_override || '' }}
           TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
           SEND_EXISTING: ${{ inputs.send_existing || 'false' }}
           DEBUG_DUMP: ${{ inputs.debug_dump || 'false' }}
@@ -84,4 +91,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state.json
           git commit -m "chore: update seen posts state"
+          git pull --rebase origin main
           git push
