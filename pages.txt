@@ -2,5 +2,53 @@
 # أي سطر يبدأ بعلامة # سيتم تجاهله
 # يمكنك لصق رابط الصفحة العادي أو رابط المشاركة (/share/...) من الهاتف
 
-# صفحة Unidz
+# صفحة عامة للمنح
 https://www.facebook.com/profile.php?id=61590086292390
+
+# --- مديريات الخدمات الجامعية (23 صفحة فريدة) ---
+# ادرار
+https://www.facebook.com/mediadouadrar01
+# شلف
+https://www.facebook.com/profile.php?id=100092588196575
+# المدية
+https://www.facebook.com/doumedea2600
+# اغواط
+https://www.facebook.com/profile.php?id=61565107148126
+# باتنة (بوعقال)
+https://www.facebook.com/DOUBATNABOUAKAL
+# باتنة (وسط)
+https://www.facebook.com/profile.php?id=61591629131335
+# باتنة (فسديس)
+https://www.facebook.com/uneabwbatna
+# ام البواقي
+https://www.facebook.com/profile.php?id=61565759290701
+# قسنطينة (وسط)
+https://www.facebook.com/profile.php?id=61564262987907
+# قسنطينة (الخروب)
+https://www.facebook.com/profile.php?id=61551209534548
+# قسنطينة (عين باي)
+https://www.facebook.com/profile.php?id=61568848083821
+# البليدة
+https://www.facebook.com/profile.php?id=61574790767733
+# عين الدفلى
+https://www.facebook.com/douaindefla
+# جزائر (غرب)
+https://www.facebook.com/doualgerouest
+# جزائر (شرق)
+https://www.facebook.com/profile.php?id=100085645522122
+# جزائر (وسط)
+https://www.facebook.com/profile.php?id=100064912471932
+# وهران (بلقايد)
+https://www.facebook.com/profile.php?id=61584021723921
+# وهران (بير الجير)
+https://www.facebook.com/profile.php?id=100075948501937
+# غرداية
+https://www.facebook.com/Bourse47
+# بشار
+https://www.facebook.com/DOUBechar8
+# تيسمسيلت
+https://www.facebook.com/DOUTissemssilt38
+# غليزان
+https://www.facebook.com/profile.php?id=100090497421456
+# تيارت
+https://www.facebook.com/profile.php?id=61594154571735

@@ -125,22 +125,26 @@ def load_pages() -> list[str]:
 
 def load_state() -> dict[str, Any]:
     if not STATE_FILE.exists():
-        return {"initialized": False, "seen_ids": [], "sent_ids": []}
+        return {"initialized": False, "seen_ids": [], "sent_ids": [], "monthly_fetched": {}}
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         seen_ids = data.get("seen_ids", [])
         sent_ids = data.get("sent_ids", [])
+        monthly_fetched = data.get("monthly_fetched", {})
         if not isinstance(seen_ids, list):
             seen_ids = []
         if not isinstance(sent_ids, list):
             sent_ids = []
+        if not isinstance(monthly_fetched, dict):
+            monthly_fetched = {}
         return {
             "initialized": bool(data.get("initialized", False)),
             "seen_ids": [str(x) for x in seen_ids],
             "sent_ids": [str(x) for x in sent_ids],
+            "monthly_fetched": {str(k): int(v) for k, v in monthly_fetched.items()},
         }
-    except (json.JSONDecodeError, OSError):
-        return {"initialized": False, "seen_ids": [], "sent_ids": []}
+    except (json.JSONDecodeError, OSError, ValueError):
+        return {"initialized": False, "seen_ids": [], "sent_ids": [], "monthly_fetched": {}}
 
 
 def save_state(state: dict[str, Any]) -> None:
@@ -154,6 +158,7 @@ def save_state(state: dict[str, Any]) -> None:
         "initialized": bool(state.get("initialized", False)),
         "seen_ids": seen_ids,
         "sent_ids": sent_ids,
+        "monthly_fetched": state.get("monthly_fetched", {}),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     tmp_path = STATE_FILE.with_suffix(".tmp")
@@ -189,6 +194,9 @@ def build_apify_payload(
     pages: list[str],
     results_per_page: int,
     published_after: str,
+    only_new: bool = False,
+    monitor_name: str = "elminha-tracker",
+    max_items: int = 80,
 ) -> dict[str, Any]:
     if "automly" in actor_path:
         payload: dict[str, Any] = {
@@ -204,9 +212,13 @@ def build_apify_payload(
     payload = {
         "startUrls": pages,
         "maxPostsPerPage": results_per_page,
+        "maxItems": max_items,
     }
     if published_after:
         payload["postedAfter"] = published_after
+    if only_new:
+        payload["onlyNew"] = True
+        payload["monitorName"] = monitor_name
     return payload
 
 
@@ -216,12 +228,23 @@ def fetch_posts_from_apify(
     results_per_page: int,
     actor_id: str = DEFAULT_ACTOR_ID,
     published_after: str = "",
+    only_new: bool = False,
+    monitor_name: str = "elminha-tracker",
+    max_items: int = 80,
 ) -> list[dict[str, Any]]:
     actor_path = actor_id.replace("/", "~")
     url = f"https://api.apify.com/v2/acts/{actor_path}/run-sync-get-dataset-items"
     headers = {"Authorization": f"Bearer {apify_token}"}
 
-    payload = build_apify_payload(actor_path, pages, results_per_page, published_after)
+    payload = build_apify_payload(
+        actor_path,
+        pages,
+        results_per_page,
+        published_after,
+        only_new=only_new,
+        monitor_name=monitor_name,
+        max_items=max_items,
+    )
     resp = requests.post(
         url,
         headers=headers,
@@ -470,19 +493,25 @@ def main() -> int:
     target_year, target_month = get_target_year_month(target_month_override)
 
     try:
-        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "5"))))
+        results_per_page = max(1, min(100, int(os.getenv("POSTS_PER_PAGE", "3"))))
     except ValueError:
-        results_per_page = 5
+        results_per_page = 3
 
     try:
         lookback_days = max(0, int(os.getenv("LOOKBACK_DAYS", "2")))
     except ValueError:
         lookback_days = 2
 
+    try:
+        max_items = max(1, min(500, int(os.getenv("MAX_ITEMS_PER_RUN", "80"))))
+    except ValueError:
+        max_items = 80
+
     test_telegram = env_bool("TEST_TELEGRAM", False)
     seed_first_run = env_bool("SEED_FIRST_RUN", True)
     send_existing = env_bool("SEND_EXISTING", False)
     debug_dump = env_bool("DEBUG_DUMP", False)
+    only_new = env_bool("APIFY_ONLY_NEW", True) and not send_existing and not debug_dump
 
     if not telegram_token and not debug_dump:
         print("ERROR: TELEGRAM_BOT_TOKEN is missing.", file=sys.stderr)
@@ -520,7 +549,8 @@ def main() -> int:
         published_after = ""
 
     print(
-        f"Actor={actor_id} | Target={ALGERIAN_MONTH_DISPLAY[target_month]} {target_year} | "
+        f"Actor={actor_id} | onlyNew={only_new} | maxItems={max_items} | "
+        f"Target={ALGERIAN_MONTH_DISPLAY[target_month]} {target_year} | "
         f"Fetching latest {results_per_page} posts for {len(pages)} page(s)"
         + (f" (since={published_after})" if published_after else "")
         + (f" (month={only_month})" if only_month else "")
@@ -532,8 +562,22 @@ def main() -> int:
         results_per_page=results_per_page,
         actor_id=actor_id,
         published_after=published_after,
+        only_new=only_new,
+        monitor_name="elminha-tracker",
+        max_items=max_items,
     )
     print(f"Fetched {len(posts)} post row(s) from Apify.")
+
+    month_key = f"{target_year}-{target_month:02d}"
+    if not debug_dump:
+        state["monthly_fetched"][month_key] = (
+            state["monthly_fetched"].get(month_key, 0) + len(posts)
+        )
+        est_cost = state["monthly_fetched"][month_key] * 0.00099
+        print(
+            f"Monthly usage ({month_key}): {state['monthly_fetched'][month_key]} posts "
+            f"(~${est_cost:.3f} of $5.00 free credit)."
+        )
 
     # Process oldest-first so alerts arrive in chronological order.
     posts.sort(key=extract_post_created_at)

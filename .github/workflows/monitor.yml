@@ -2,8 +2,10 @@ name: Elminha Tracker Bot
 
 on:
   schedule:
-    # يعمل 4 مرات يومياً 24/7 في السحابة مجاناً: 08:00، 13:00، 18:00، 22:00 بتوقيت الجزائر (UTC+1)
-    - cron: "0 7,12,17,21 * * *"
+    # يعمل كل 30 دقيقة نهاراً (08:00 - 21:30 بتوقيت الجزائر) + فحص ليلي (00:00)
+    # مع خاصية onlyNew في Apify لا يُدفع ثمن نفس المنشور مرتين أبداً
+    - cron: "*/30 7-20 * * *"
+    - cron: "0 23 * * *"
   workflow_dispatch:
     inputs:
       test_telegram:
@@ -17,10 +19,10 @@ on:
         type: boolean
         default: false
       posts_per_page:
-        description: "عدد آخر المنشورات لكل صفحة (افتراضي: 5)"
+        description: "عدد آخر المنشورات لكل صفحة (افتراضي: 3)"
         required: false
         type: string
-        default: "5"
+        default: "3"
       only_month:
         description: "حصر المنشورات بشهر محدد مثل 2026-12 (اتركه فارغاً للشهر الحالي تلقائياً)"
         required: false
@@ -61,7 +63,9 @@ jobs:
           TELEGRAM_CHAT_ID: "@Elminha_Tracker"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           APIFY_ACTOR_ID: "laptime~facebook-posts-scraper"
-          POSTS_PER_PAGE: ${{ inputs.posts_per_page || '5' }}
+          APIFY_ONLY_NEW: "true"
+          POSTS_PER_PAGE: ${{ inputs.posts_per_page || '3' }}
+          MAX_ITEMS_PER_RUN: "80"
           LOOKBACK_DAYS: "2"
           ONLY_MONTH: ${{ inputs.only_month || '' }}
           TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
