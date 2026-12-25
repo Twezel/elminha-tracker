@@ -103,8 +103,8 @@ def get_target_year_month(override: str = "") -> tuple[int, int]:
 
 
 def normalize_page_url(url: str) -> str:
-    """Resolve Facebook mobile /share/ links to clean page URLs accepted by Apify."""
-    if "facebook.com/share/" not in url:
+    """Resolve Facebook mobile /share/ page links to clean page URLs accepted by Apify."""
+    if "facebook.com/share/" not in url or "facebook.com/share/p/" in url:
         return url
     current = url
     try:
@@ -363,7 +363,8 @@ def fetch_posts_from_apify(
     return [
         row
         for row in items
-        if isinstance(row, dict) and row.get("type", "post") == "post"
+        if isinstance(row, dict)
+        and str(row.get("type", "post")).lower() not in {"page", "pageinfo", "profile", "error"}
     ]
 
 
@@ -389,7 +390,7 @@ def _append_unique_text(parts: list[str], value: Any) -> None:
 
 def extract_post_text(post: dict[str, Any]) -> str:
     parts: list[str] = []
-    for key in ("text", "message", "caption"):
+    for key in ("text", "message", "caption", "linkTitle", "linkDescription"):
         _append_unique_text(parts, post.get(key))
 
     shared = post.get("sharedPost")
@@ -492,7 +493,7 @@ def extract_post_image_urls(post: dict[str, Any]) -> list[str]:
         if u not in urls:
             urls.append(u)
 
-    for key in ("media_urls", "images"):
+    for key in ("media_urls", "imageUrls", "images"):
         val = post.get(key)
         if isinstance(val, list):
             for item in val:
@@ -501,6 +502,8 @@ def extract_post_image_urls(post: dict[str, Any]) -> list[str]:
                 elif isinstance(item, dict):
                     for sub in ("url", "uri", "src", "thumbnail", "photo"):
                         add_url(item.get(sub))
+
+    add_url(post.get("thumbnailUrl"))
 
     media = post.get("media")
     if isinstance(media, list):
