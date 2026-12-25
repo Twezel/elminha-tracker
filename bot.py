@@ -699,23 +699,37 @@ def fetch_posts_with_cookies(
                         failed_pages.extend(pages[idx:])
                         break
 
-                    # Scroll gently to load latest posts
+                    # Extract incrementally starting at scrollY=0 so Facebook's
+                    # virtualized feed never unmounts the newest top posts.
+                    raw_rows: list[dict[str, Any]] = []
+                    seen_row_keys: set[str] = set()
                     scrolls = max(2, min(4, results_per_page))
-                    for _ in range(scrolls):
-                        page.evaluate("window.scrollBy(0, 1400)")
-                        page.wait_for_timeout(1100)
+                    for step in range(scrolls + 1):
+                        if step > 0:
+                            page.evaluate("window.scrollBy(0, 900)")
+                            page.wait_for_timeout(1200)
 
-                    # Expand "See more" buttons if visible
-                    for btn_text in ("عرض المزيد", "Voir plus", "See more"):
-                        btns = page.locator(f'div[role="button"]:has-text("{btn_text}")')
-                        count = min(btns.count(), 5)
-                        for b_idx in range(count):
-                            try:
-                                btns.nth(b_idx).click(timeout=1000)
-                            except Exception:
-                                pass
+                        # Expand "See more" buttons if visible
+                        for btn_text in ("عرض المزيد", "Voir plus", "See more"):
+                            btns = page.locator(f'div[role="button"]:has-text("{btn_text}")')
+                            count = min(btns.count(), 4)
+                            for b_idx in range(count):
+                                try:
+                                    btns.nth(b_idx).click(timeout=800)
+                                except Exception:
+                                    pass
 
-                    raw_rows = page.evaluate(extract_js, results_per_page)
+                        batch = page.evaluate(extract_js, results_per_page)
+                        for row in batch:
+                            rkey = str(row.get("url") or "").strip() or str(row.get("text") or "")[:100]
+                            if rkey and rkey not in seen_row_keys:
+                                seen_row_keys.add(rkey)
+                                raw_rows.append(row)
+                                if len(raw_rows) >= results_per_page:
+                                    break
+                        if len(raw_rows) >= results_per_page:
+                            break
+
                     if not raw_rows:
                         print(
                             f"Cookie scraper returned 0 posts for {page_url}; falling back to Apify.",
