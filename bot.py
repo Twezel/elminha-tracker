@@ -129,15 +129,7 @@ def normalize_page_url(url: str) -> str:
     return url
 
 
-def load_pages_config() -> list[dict[str, Any]]:
-    override = os.getenv("PAGES_OVERRIDE", "").strip()
-    if override:
-        raw_lines = re.split(r"[\n,]+", override)
-    else:
-        if not PAGES_FILE.exists():
-            return []
-        raw_lines = PAGES_FILE.read_text(encoding="utf-8").splitlines()
-
+def _parse_pages_lines(raw_lines: list[str]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     pending_label = ""
     pending_always = False
@@ -171,6 +163,32 @@ def load_pages_config() -> list[dict[str, Any]]:
         pending_label = ""
         pending_always = False
     return entries
+
+
+def load_pages_config() -> list[dict[str, Any]]:
+    file_entries = (
+        _parse_pages_lines(PAGES_FILE.read_text(encoding="utf-8").splitlines())
+        if PAGES_FILE.exists()
+        else []
+    )
+    override = os.getenv("PAGES_OVERRIDE", "").strip()
+    if not override:
+        return file_entries
+
+    meta_by_id = {
+        _page_identity(entry["url"]): entry
+        for entry in file_entries
+        if _page_identity(entry["url"])
+    }
+    override_entries = _parse_pages_lines(re.split(r"[\n,]+", override))
+    for entry in override_entries:
+        matched = meta_by_id.get(_page_identity(entry["url"]))
+        if matched:
+            if not entry["label"]:
+                entry["label"] = matched["label"]
+            if not entry["always"]:
+                entry["always"] = matched["always"]
+    return override_entries
 
 
 def load_pages() -> list[str]:
@@ -637,7 +655,7 @@ def analyze_with_gemini(
         "2. تجاهل تماماً: الإطعام الجامعي، الإقامة، النقل، الامتحانات، البكالوريا، المقترحات البرلمانية، الأخبار الوزارية العامة، الآراء، التهاني، الإعلانات، النكت، والأسئلة بدون معلومة مؤكدة عن الصب.\n"
         "3. احتفظ باسم شهر المنحة كما ورد في المنشور بالضبط (مثلاً منحة نوفمبر أو منحة ديسمبر).\n"
         "4. إذا احتوى المنشور الواحد على أكثر من ولاية أو جامعة (قائمة)، اجعل كل ولاية/خبر عنصراً منفصلاً داخل alerts.\n"
-        "5. ابدأ كل تنبيه باسم الولاية أو الجامعة أو الفئة متبوعاً بـ \" : \" ثم الخبر باختصار شديد.\n"
+        "5. **اسم الولاية/المديرية إلزامي:** ابدأ كل تنبيه باسم الولاية أو مديرية الخدمات الجامعية المحددة (مثلاً: «غرداية»، «المدية»، «وهران بلقايد»، «قسنطينة عين الباي») متبوعاً بـ \" : \" ثم الخبر باختصار شديد. **ممنوع تماماً** كتابة عبارة عامة مثل «الخدمات الجامعية :» أو «إدارة الخدمات الجامعية :» بدون اسم الولاية؛ إذا لم يُذكر اسم الولاية داخل نص المنشور، استخرجه من «الصفحة الناشرة» المذكورة أعلاه.\n"
         "6. اكتب التاريخ بصيغة DD/MM/YYYY إذا ذُكر أو يمكن حسابه من تاريخ النشر (مثلاً إذا قال اليوم/غداً).\n"
         "7. لا تضع أي روابط، ولا تضع اسم الصفحة، ولا هاشتاغات، ولا عبارة المصدر، ولا رمز 🚨 (البرنامج سيضيفه تلقائياً).\n"
         "8. اجعل كل تنبيه سطراً واحداً أو سطرين قصيرين كحد أقصى.\n"
@@ -928,7 +946,16 @@ def main() -> int:
         post_text = extract_post_text(post)
         image_urls = extract_post_image_urls(post)
         page_entry = match_post_to_page(post, page_entries)
-        page_label = page_entry["label"] if page_entry else ""
+        page_label = (
+            (page_entry["label"] if page_entry else "")
+            or str(
+                post.get("pageLabel")
+                or post.get("pageName")
+                or post.get("pageTitle")
+                or post.get("authorName")
+                or ""
+            ).strip()
+        )
 
         if post_text or (image_urls and gemini_key):
             current_month_disbursed = False
@@ -976,6 +1003,7 @@ def main() -> int:
                         "text": post_text[:4000],
                         "createdAt": created_at,
                         "pageUrl": page_entry["url"] if page_entry else "",
+                        "pageLabel": page_label,
                         "media_urls": image_urls,
                     }
                     state["pending_posts"] = list(pending_by_id.values())
