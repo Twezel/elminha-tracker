@@ -675,10 +675,10 @@ def fetch_posts_with_cookies(
 
             for idx, page_url in enumerate(pages):
                 if idx > 0:
-                    time.sleep(3.0)
+                    time.sleep(2.0)
                 try:
                     page.goto(page_url, wait_until="domcontentloaded", timeout=45000)
-                    page.wait_for_timeout(4000)
+                    page.wait_for_timeout(2500)
 
                     current_url = page.url.lower()
                     if any(flag in current_url for flag in ("/login", "/checkpoint", "/recover")):
@@ -700,10 +700,10 @@ def fetch_posts_with_cookies(
                         break
 
                     # Scroll gently to load latest posts
-                    scrolls = max(3, min(8, results_per_page))
+                    scrolls = max(2, min(4, results_per_page))
                     for _ in range(scrolls):
                         page.evaluate("window.scrollBy(0, 1400)")
-                        page.wait_for_timeout(1600)
+                        page.wait_for_timeout(1100)
 
                     # Expand "See more" buttons if visible
                     for btn_text in ("عرض المزيد", "Voir plus", "See more"):
