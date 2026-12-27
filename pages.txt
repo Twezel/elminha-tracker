@@ -8,7 +8,7 @@ https://www.facebook.com/profile.php?id=61590086292390
 # صفحة عامة للمنح @always
 https://www.facebook.com/profile.php?id=100064585130293
 
-# --- مديريات الخدمات الجامعية (44 صفحة فريدة) ---
+# --- مديريات الخدمات الجامعية (45 صفحة فريدة) ---
 # ادرار
 https://www.facebook.com/mediadouadrar01
 # الشلف
@@ -75,6 +75,8 @@ https://www.facebook.com/tam.dou2006
 https://www.facebook.com/profile.php?id=61566346809881
 # بسكرة
 https://www.facebook.com/profile.php?id=100095110346719
+# بسكرة
+https://www.facebook.com/boures.dz
 # قالمة
 https://www.facebook.com/BoursesGuelma
 # مستغانم
