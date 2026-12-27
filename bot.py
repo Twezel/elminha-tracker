@@ -1763,7 +1763,7 @@ def main() -> int:
                     target_year,
                     target_month,
                     image_parts=image_parts or None,
-                    page_label=page_label,
+                    page_label=page_label if (page_entry and not page_entry["always"]) else "",
                 )
                 if result is None:
                     print(
@@ -1804,6 +1804,13 @@ def main() -> int:
                         fallback_label=page_label if (page_entry and not page_entry["always"]) else "",
                         target_month=target_month,
                     )
+                    norm_loc_check = _norm_ar(loc_key)
+                    if not norm_loc_check or any(
+                        bad in norm_loc_check
+                        for bad in ("unidz", "unit dz", "عامه للمنح", "صفحه عامه", "غير معروف", "غير محدد")
+                    ):
+                        print(f"Skipped alert with invalid/aggregator location for post {post_id}: {message}")
+                        continue
                     pure_date = _extract_date_str(summary_val)
                     prev_pure_date = _extract_date_str(month_records.get(loc_key, "")) if loc_key else ""
                     dedup_keys = extract_alert_dedup_keys(alert_text, loc_key, pure_date)
