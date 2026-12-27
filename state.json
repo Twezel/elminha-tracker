@@ -271,7 +271,10 @@
     "1728029109336957",
     "1728098865996648",
     "1728135272659674",
-    "1728232335983301"
+    "1728232335983301",
+    "1726926346113900",
+    "1889481889849504",
+    "ck_f483910606af6c3b"
   ],
   "sent_ids": [
     "1639276861579381",
@@ -314,10 +317,11 @@
     "1132360776457159",
     "122142884960809046",
     "122153621013149545",
-    "122143289894809046"
+    "122143289894809046",
+    "ck_f483910606af6c3b"
   ],
   "monthly_fetched": {
-    "2026-12": 376
+    "2026-12": 382
   },
   "muted_pages": {
     "2026-12": [
@@ -328,19 +332,7 @@
       "https://www.facebook.com/profile.php?id=100090497421456"
     ]
   },
-  "pending_posts": [
-    {
-      "id": "1726926346113900",
-      "text": "May be an image of text",
-      "createdAt": "2026-12-25T19:38:48.000Z",
-      "pageUrl": "https://www.facebook.com/profile.php?id=100063896537064",
-      "pageLabel": "الشلف",
-      "media_urls": [
-        "https://scontent-iad3-1.xx.fbcdn.net/v/t39.99422-6/982426549_1803395661378093_602688548081093661_n.png?stp=dst-jpg_tt6&cstp=mx1080x1080&ctp=s1080x1080&_nc_cat=106&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=833d8c&_nc_ohc=NgS27-29Ck0Q7kNvwGqfLlN&_nc_oc=Adp-s2JQhvn4K42n5giNM5Js-do-auWUi4wHhGRnKlrXqQLR7HS3PUaJe2LA52_l33I&_nc_zt=14&_nc_ht=scontent-iad3-1.xx&_nc_gid=1StiuXAXa6mN4t_PSCP5Gg&_nc_ss=78389&oh=00_AQbtT8cxBObyqA9D-BhDF-FevjsCJY--wJimTfFVgaQf5g&oe=6B36C652",
-        "https://www.facebook.com/photo/?fbid=1726926302780571&set=a.518808063592407"
-      ]
-    }
-  ],
+  "pending_posts": [],
   "monthly_summary": {
     "2026-12": {
       "بومرداس": "01/12/2026",
@@ -352,7 +344,7 @@
       "قالمة": "03/12/2026",
       "سعيدة": "06/12/2026",
       "تيبازة": "06/12/2026",
-      "غليزان": "27/12/2026",
+      "غليزان": "28/12/2026",
       "برج بوعريريج": "07/12/2026",
       "معسكر": "10/12/2026",
       "اغواط": "14/12/2026",
@@ -377,8 +369,16 @@
     }
   },
   "summary_message_ids": {
-    "2026-12": 73
+    "2026-12": 75
   },
-  "sent_alert_keys": {},
-  "updated_at": "2026-12-27T11:42:54.478452+00:00"
+  "sent_alert_keys": {
+    "2026-12": [
+      "loc_date:غليزان|28/12/2026",
+      "loc_month:غليزان|10",
+      "loc_month:غليزان|11",
+      "loc_month:غليزان|12",
+      "text:غليزان تم صب منحه ديسمبر ومخلفات شهري اكتوبر ونوفمبر وستكون في حسابات غدا 28 12 2026"
+    ]
+  },
+  "updated_at": "2026-12-27T11:45:48.729428+00:00"
 }
