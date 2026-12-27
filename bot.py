@@ -957,8 +957,15 @@ def extract_post_image_urls(post: dict[str, Any]) -> list[str]:
         u = candidate.strip()
         if not u.startswith(("http://", "https://")):
             return
-        lower_path = urlparse(u).path.lower()
+        parsed = urlparse(u)
+        host = parsed.netloc.lower()
+        lower_path = parsed.path.lower()
         if lower_path.endswith((".mp4", ".mov", ".webm", ".m3u8")):
+            return
+        # Skip Facebook HTML page links (e.g. /photo/?fbid=...) so they don't crowd out real image CDN URLs.
+        if host.endswith("facebook.com") and not lower_path.endswith(
+            (".jpg", ".jpeg", ".png", ".webp", ".gif")
+        ):
             return
         if u not in urls:
             urls.append(u)
@@ -996,28 +1003,36 @@ def extract_post_image_urls(post: dict[str, Any]) -> list[str]:
 
 
 def download_image_as_inline_part(url: str) -> dict[str, Any] | None:
-    try:
-        resp = requests.get(
-            url,
-            timeout=15,
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
-        if not resp.ok:
-            return None
-        content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if not content_type.startswith("image/"):
-            return None
-        raw = resp.content
-        if not raw or len(raw) > MAX_IMAGE_BYTES:
-            return None
-        return {
-            "inlineData": {
-                "mimeType": content_type,
-                "data": base64.b64encode(raw).decode("ascii"),
+    for attempt in range(2):
+        try:
+            resp = requests.get(
+                url,
+                timeout=15,
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            if not resp.ok:
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                return None
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if not content_type.startswith("image/"):
+                return None
+            raw = resp.content
+            if not raw or len(raw) > MAX_IMAGE_BYTES:
+                return None
+            return {
+                "inlineData": {
+                    "mimeType": content_type,
+                    "data": base64.b64encode(raw).decode("ascii"),
+                }
             }
-        }
-    except requests.RequestException:
-        return None
+        except requests.RequestException:
+            if attempt == 0:
+                time.sleep(1.5)
+                continue
+            return None
+    return None
 
 
 def extract_post_id(post: dict[str, Any]) -> str:
@@ -1718,7 +1733,7 @@ def main() -> int:
             current_month_disbursed = False
             if gemini_key:
                 image_parts: list[dict[str, Any]] = []
-                if image_urls and (not post_text or len(post_text) < SHORT_TEXT_VISION_THRESHOLD):
+                if image_urls:
                     for img_url in image_urls:
                         part = download_image_as_inline_part(img_url)
                         if part:
