@@ -39,6 +39,11 @@ on:
         required: false
         type: boolean
         default: false
+      delete_message_ids:
+        description: "أرقام رسائل تيليغرام لحذفها مع تحديث الملخص (اختياري، مفصولة بفاصلة)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -97,6 +102,7 @@ jobs:
           PAGES_OVERRIDE: ${{ inputs.pages_override || '' }}
           TEST_TELEGRAM: ${{ inputs.test_telegram || 'false' }}
           POST_SUMMARY_ONLY: ${{ inputs.post_summary || 'false' }}
+          DELETE_MESSAGE_IDS: ${{ inputs.delete_message_ids || '' }}
           SEND_EXISTING: ${{ inputs.send_existing || 'false' }}
           DEBUG_DUMP: ${{ inputs.debug_dump || 'false' }}
         run: python bot.py

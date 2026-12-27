@@ -191,6 +191,7 @@ def _empty_state() -> dict[str, Any]:
         "pending_posts": [],
         "monthly_summary": {},
         "summary_message_ids": {},
+        "sent_alert_keys": {},
     }
 
 
@@ -206,6 +207,7 @@ def load_state() -> dict[str, Any]:
         pending_posts = data.get("pending_posts", [])
         monthly_summary = data.get("monthly_summary", {})
         summary_message_ids = data.get("summary_message_ids", {})
+        sent_alert_keys = data.get("sent_alert_keys", {})
         if not isinstance(seen_ids, list):
             seen_ids = []
         if not isinstance(sent_ids, list):
@@ -220,6 +222,8 @@ def load_state() -> dict[str, Any]:
             monthly_summary = {}
         if not isinstance(summary_message_ids, dict):
             summary_message_ids = {}
+        if not isinstance(sent_alert_keys, dict):
+            sent_alert_keys = {}
         clean_muted: dict[str, list[str]] = {}
         for month_k, urls in muted_pages.items():
             if isinstance(urls, list):
@@ -239,6 +243,10 @@ def load_state() -> dict[str, Any]:
                 clean_msg_ids[str(month_k)] = int(mid)
             except (TypeError, ValueError):
                 continue
+        clean_alert_keys: dict[str, list[str]] = {}
+        for month_k, keys in sent_alert_keys.items():
+            if isinstance(keys, list):
+                clean_alert_keys[str(month_k)] = [str(k) for k in keys if str(k).strip()]
         return {
             "initialized": bool(data.get("initialized", False)),
             "seen_ids": [str(x) for x in seen_ids],
@@ -248,6 +256,7 @@ def load_state() -> dict[str, Any]:
             "pending_posts": clean_pending[-MAX_PENDING_POSTS:],
             "monthly_summary": clean_summary,
             "summary_message_ids": clean_msg_ids,
+            "sent_alert_keys": clean_alert_keys,
         }
     except (json.JSONDecodeError, OSError, ValueError):
         return _empty_state()
@@ -260,6 +269,7 @@ def save_state(state: dict[str, Any]) -> None:
     muted_pages = state.get("muted_pages", {})
     monthly_summary = state.get("monthly_summary", {})
     summary_message_ids = state.get("summary_message_ids", {})
+    sent_alert_keys = state.get("sent_alert_keys", {})
     if len(seen_ids) > MAX_SEEN_IDS:
         seen_ids = seen_ids[-MAX_SEEN_IDS:]
     if len(sent_ids) > MAX_SEEN_IDS:
@@ -276,6 +286,9 @@ def save_state(state: dict[str, Any]) -> None:
     if isinstance(summary_message_ids, dict) and len(summary_message_ids) > 3:
         recent_keys = sorted(summary_message_ids.keys())[-3:]
         summary_message_ids = {k: summary_message_ids[k] for k in recent_keys}
+    if isinstance(sent_alert_keys, dict) and len(sent_alert_keys) > 3:
+        recent_keys = sorted(sent_alert_keys.keys())[-3:]
+        sent_alert_keys = {k: sent_alert_keys[k] for k in recent_keys}
     payload = {
         "initialized": bool(state.get("initialized", False)),
         "seen_ids": seen_ids,
@@ -285,6 +298,7 @@ def save_state(state: dict[str, Any]) -> None:
         "pending_posts": pending_posts,
         "monthly_summary": monthly_summary,
         "summary_message_ids": summary_message_ids,
+        "sent_alert_keys": sent_alert_keys,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     tmp_path = STATE_FILE.with_suffix(".tmp")
@@ -1126,6 +1140,30 @@ def extract_summary_entry(
     return canonical, date_str
 
 
+def extract_alert_dedup_keys(
+    alert_text: str,
+    loc_key: str,
+    date_str: str,
+) -> list[str]:
+    """Generate normalized deduplication keys to block duplicate alerts across different pages."""
+    keys: list[str] = []
+    norm_loc = _norm_ar(loc_key) if loc_key else ""
+    norm_text = _norm_ar(alert_text)
+
+    if norm_loc and date_str:
+        keys.append(f"loc_date:{norm_loc}|{date_str}")
+
+    if norm_loc:
+        for month_num, month_name in ALGERIAN_MONTH_DISPLAY.items():
+            if _norm_ar(month_name) in norm_text:
+                keys.append(f"loc_month:{norm_loc}|{month_num:02d}")
+
+    if norm_text:
+        keys.append(f"text:{norm_text[:120]}")
+
+    return keys
+
+
 def build_summary_message(
     target_year: int,
     target_month: int,
@@ -1380,6 +1418,14 @@ def main() -> int:
                 latest_keys = [
                     k for k, v in month_records.items() if _date_sort_key(v) == max_dt
                 ]
+
+        delete_ids_raw = os.getenv("DELETE_MESSAGE_IDS", "").strip()
+        if delete_ids_raw:
+            for token in re.split(r"[\s,]+", delete_ids_raw):
+                if token.isdigit():
+                    mid = int(token)
+                    if delete_telegram_message(telegram_token, chat_id, mid):
+                        print(f"Deleted Telegram message {mid}.")
 
         old_summary_id = state["summary_message_ids"].get(month_key)
         if old_summary_id:
@@ -1661,29 +1707,45 @@ def main() -> int:
                 alerts = analyze_with_keywords(post_text, target_month)
 
             if alerts:
-                # Delete the previous summary message before posting new alert(s).
-                old_summary_id = state["summary_message_ids"].get(month_key)
-                if old_summary_id and not deleted_old_summary:
-                    if delete_telegram_message(telegram_token, chat_id, old_summary_id):
-                        print(f"Deleted previous summary message {old_summary_id}.")
-                    state["summary_message_ids"].pop(month_key, None)
-                    deleted_old_summary = True
-                    save_state(state)
-
                 month_records = state["monthly_summary"].setdefault(month_key, {})
+                month_alert_keys = state["sent_alert_keys"].setdefault(month_key, [])
+                month_alert_key_set = set(month_alert_keys)
+
                 for alert_text in alerts:
                     message = format_alert_message(alert_text)
                     if not message:
                         continue
-                    send_telegram_message(telegram_token, chat_id, message)
-                    alerts_sent += 1
-                    print(f"Alert sent for post {post_id}: {message}")
                     loc_key, date_str = extract_summary_entry(
                         alert_text,
                         created_at,
                         tracked_labels,
                         fallback_label=page_label if (page_entry and not page_entry["always"]) else "",
                     )
+                    dedup_keys = extract_alert_dedup_keys(alert_text, loc_key, date_str)
+                    is_dup_summary = bool(
+                        loc_key and date_str and month_records.get(loc_key) == date_str
+                    )
+                    is_dup_key = any(k in month_alert_key_set for k in dedup_keys)
+                    if is_dup_summary or is_dup_key:
+                        print(f"Skipped duplicate alert for post {post_id}: {message}")
+                        continue
+
+                    # Delete the previous summary message only before posting the first non-duplicate alert.
+                    old_summary_id = state["summary_message_ids"].get(month_key)
+                    if old_summary_id and not deleted_old_summary:
+                        if delete_telegram_message(telegram_token, chat_id, old_summary_id):
+                            print(f"Deleted previous summary message {old_summary_id}.")
+                        state["summary_message_ids"].pop(month_key, None)
+                        deleted_old_summary = True
+                        save_state(state)
+
+                    send_telegram_message(telegram_token, chat_id, message)
+                    alerts_sent += 1
+                    print(f"Alert sent for post {post_id}: {message}")
+                    for k in dedup_keys:
+                        if k not in month_alert_key_set:
+                            month_alert_key_set.add(k)
+                            month_alert_keys.append(k)
                     if loc_key:
                         month_records[loc_key] = date_str
                         if loc_key not in newly_disbursed_keys:
