@@ -119,23 +119,30 @@ def _parse_pages_lines(raw_lines: list[str]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     pending_label = ""
     pending_always = False
+    pending_cookies = False
 
     for line in raw_lines:
         cleaned = line.strip()
         if not cleaned:
             pending_label = ""
             pending_always = False
+            pending_cookies = False
             continue
         if cleaned.startswith("#"):
             comment_body = cleaned.lstrip("#").strip()
             if "@always" in comment_body.lower():
                 pending_always = True
-            label_clean = re.sub(r"@always", "", comment_body, flags=re.IGNORECASE).strip()
+            if "@cookies" in comment_body.lower():
+                pending_cookies = True
+            label_clean = re.sub(
+                r"@(?:always|cookies)\b", "", comment_body, flags=re.IGNORECASE
+            ).strip()
             if label_clean and not label_clean.startswith("---"):
                 pending_label = label_clean
             continue
 
         inline_always = "@always" in cleaned.lower()
+        inline_cookies = "@cookies" in cleaned.lower()
         url_part = re.split(r"\s+#", cleaned, maxsplit=1)[0].strip()
         if not url_part:
             continue
@@ -143,11 +150,13 @@ def _parse_pages_lines(raw_lines: list[str]) -> list[dict[str, Any]]:
             {
                 "url": normalize_page_url(url_part),
                 "always": bool(pending_always or inline_always),
+                "cookies": bool(pending_cookies or inline_cookies),
                 "label": pending_label,
             }
         )
         pending_label = ""
         pending_always = False
+        pending_cookies = False
     return entries
 
 
@@ -174,6 +183,8 @@ def load_pages_config() -> list[dict[str, Any]]:
                 entry["label"] = matched["label"]
             if not entry["always"]:
                 entry["always"] = matched["always"]
+            if not entry["cookies"]:
+                entry["cookies"] = matched.get("cookies", False)
     return override_entries
 
 
@@ -1055,7 +1066,16 @@ def format_alert_message(alert_text: str) -> str:
     cleaned = clean_alert_text(alert_text)
     if not cleaned:
         return ""
-    return f"🚨 {cleaned}"
+    lines = cleaned.splitlines()
+    first = lines[0]
+    if ":" in first:
+        loc_part, rest = first.split(":", 1)
+        loc_clean = loc_part.strip()
+        if loc_clean and "مديرية الخدمات الجامعية" not in loc_clean:
+            loc_clean = re.sub(r"^(?:طلبة|طالبات|ولاية|الخدمات الجامعية)\s+", "", loc_clean).strip()
+            if loc_clean:
+                lines[0] = f"مديرية الخدمات الجامعية {loc_clean} : {rest.strip()}"
+    return f"🚨 {'\n'.join(lines)}"
 
 
 def _norm_ar(text: str) -> str:
@@ -1184,6 +1204,12 @@ def build_summary_message(
     lines: list[str] = [header, ""]
     seen_labels: set[str] = set()
 
+    def _fmt_dou(label: str) -> str:
+        clean = label.strip()
+        if "مديرية الخدمات الجامعية" in clean:
+            return clean
+        return f"مديرية الخدمات الجامعية {clean}"
+
     # 1. All tracked DOU labels from pages.txt (except newly added ones, which go at the bottom)
     for lbl in tracked_labels:
         if not lbl or lbl in seen_labels:
@@ -1194,9 +1220,9 @@ def build_summary_message(
         if lbl in month_records:
             val = month_records[lbl]
             icon = "✅" if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", val.strip()) else "⏳"
-            lines.append(f"{icon} {lbl} : {val}")
+            lines.append(f"{icon} {_fmt_dou(lbl)} : {val}")
         else:
-            lines.append(f"⏳ {lbl} : لم تتم بعد")
+            lines.append(f"⏳ {_fmt_dou(lbl)} : لم تتم بعد")
 
     # 2. Any additional disbursed wilayas not listed in pages.txt (e.g., from general pages)
     for lbl, dt in month_records.items():
@@ -1204,13 +1230,13 @@ def build_summary_message(
             continue
         seen_labels.add(lbl)
         icon = "✅" if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", dt.strip()) else "⏳"
-        lines.append(f"{icon} {lbl} : {dt}")
+        lines.append(f"{icon} {_fmt_dou(lbl)} : {dt}")
 
     # 3. Newly disbursed wilaya(s) highlighted at the bottom
     if new_ordered:
         lines.append("")
         for lbl in new_ordered:
-            lines.append(f"🆕 {lbl} : {month_records[lbl]}")
+            lines.append(f"🆕 {_fmt_dou(lbl)} : {month_records[lbl]}")
 
     msg = "\n".join(lines).strip()
     if len(msg) > 4000:
@@ -1476,9 +1502,14 @@ def main() -> int:
 
     fb_cookies_json = os.getenv("FB_COOKIES_JSON", "").strip()
     cookie_posts: list[dict[str, Any]] = []
-    if fb_cookies_json and not send_existing:
-        cookie_entries = [entry for entry in active_entries if entry["always"]]
-        apify_entries = [entry for entry in active_entries if not entry["always"]]
+    if fb_cookies_json:
+        cookie_entries = [
+            entry
+            for entry in active_entries
+            if entry.get("cookies") or (entry["always"] and not send_existing)
+        ]
+        cookie_id_set = {id(entry) for entry in cookie_entries}
+        apify_entries = [entry for entry in active_entries if id(entry) not in cookie_id_set]
     else:
         cookie_entries = []
         apify_entries = list(active_entries)
@@ -1486,7 +1517,7 @@ def main() -> int:
     if cookie_entries:
         cookie_urls = [entry["url"] for entry in cookie_entries]
         print(
-            f"Hybrid mode: scraping {len(cookie_urls)} @always page(s) with FB_COOKIES_JSON...",
+            f"Hybrid mode: scraping {len(cookie_urls)} cookie-enabled page(s) with FB_COOKIES_JSON...",
             flush=True,
         )
         cookie_posts, failed_cookie_pages = fetch_posts_with_cookies(
