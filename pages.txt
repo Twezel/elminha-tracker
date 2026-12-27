@@ -8,11 +8,13 @@ https://www.facebook.com/profile.php?id=61590086292390
 # صفحة عامة للمنح @always
 https://www.facebook.com/profile.php?id=100064585130293
 
-# --- مديريات الخدمات الجامعية (40 صفحة فريدة) ---
+# --- مديريات الخدمات الجامعية (45 صفحة فريدة) ---
 # ادرار
 https://www.facebook.com/mediadouadrar01
-# شلف
+# شلف (مديرية 1)
 https://www.facebook.com/profile.php?id=100092588196575
+# شلف (مديرية 2)
+https://www.facebook.com/profile.php?id=100063896537064
 # المدية
 https://www.facebook.com/doumedea2600
 # اغواط
@@ -45,6 +47,8 @@ https://www.facebook.com/profile.php?id=100064912471932
 https://www.facebook.com/profile.php?id=61584021723921
 # وهران (بير الجير)
 https://www.facebook.com/profile.php?id=100075948501937
+# وهران (السانية)
+https://www.facebook.com/profile.php?id=61559660045181
 # غرداية
 https://www.facebook.com/Bourse47
 # بشار
@@ -89,3 +93,9 @@ https://www.facebook.com/Direction.DesOeuvres.Universitaires32
 https://www.facebook.com/douillizi
 # الطارف
 https://www.facebook.com/profile.php?id=100043574847260
+# سيدي بلعباس (وسط)
+https://www.facebook.com/profile.php?id=61574271398484
+# سيدي بلعباس (ctfe)
+https://www.facebook.com/profile.php?id=100064888245634
+# سعيدة
+https://www.facebook.com/profile.php?id=61584486374640
