@@ -248,7 +248,8 @@
     "1806212898176352",
     "ck_e1c205fe78707cc2",
     "122155962885387637",
-    "ck_cf146e3511eb3c0d"
+    "ck_cf146e3511eb3c0d",
+    "1132360776457159"
   ],
   "sent_ids": [
     "1639276861579381",
@@ -287,17 +288,19 @@
     "ck_8067dcc6e1028e8a",
     "ck_60a2166cd0f4d414",
     "ck_e1c205fe78707cc2",
-    "ck_cf146e3511eb3c0d"
+    "ck_cf146e3511eb3c0d",
+    "1132360776457159"
   ],
   "monthly_fetched": {
-    "2026-12": 352
+    "2026-12": 353
   },
   "muted_pages": {
     "2026-12": [
       "https://www.facebook.com/doumedea2600",
       "https://www.facebook.com/Bourse47",
       "https://www.facebook.com/douaindefla",
-      "https://www.facebook.com/Dou17.officiel"
+      "https://www.facebook.com/Dou17.officiel",
+      "https://www.facebook.com/profile.php?id=100090497421456"
     ]
   },
   "pending_posts": [],
@@ -312,7 +315,7 @@
       "قالمة": "03/12/2026",
       "سعيدة": "06/12/2026",
       "تيبازة": "06/12/2026",
-      "غليزان": "06/12/2026",
+      "غليزان": "27/12/2026",
       "برج بوعريريج": "07/12/2026",
       "معسكر": "10/12/2026",
       "اغواط": "14/12/2026",
@@ -334,7 +337,7 @@
     }
   },
   "summary_message_ids": {
-    "2026-12": 65
+    "2026-12": 67
   },
-  "updated_at": "2026-12-27T11:15:48.803995+00:00"
+  "updated_at": "2026-12-27T11:30:55.748197+00:00"
 }
