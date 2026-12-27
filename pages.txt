@@ -8,7 +8,7 @@ https://www.facebook.com/profile.php?id=61590086292390
 # صفحة عامة للمنح @always
 https://www.facebook.com/profile.php?id=100064585130293
 
-# --- مديريات الخدمات الجامعية (47 صفحة فريدة) ---
+# --- مديريات الخدمات الجامعية (46 صفحة فريدة) ---
 # ادرار
 https://www.facebook.com/mediadouadrar01
 # الشلف
@@ -73,12 +73,10 @@ https://www.facebook.com/direction.ou.mila
 https://www.facebook.com/tam.dou2006
 # تلمسان (منصورة)
 https://www.facebook.com/profile.php?id=61566346809881
-# بسكرة (وسط)
-https://www.facebook.com/profile.php?id=100095110346719
 # بسكرة (وسط) @cookies
 https://www.facebook.com/boures.dz
 # بسكرة (شتمة)
-https://www.facebook.com/BourseBiskraChetma
+https://www.facebook.com/profile.php?id=100095110346719
 # تبسة
 https://www.facebook.com/profile.php?id=100067983533354
 # قالمة
