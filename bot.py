@@ -1103,13 +1103,59 @@ def _format_ddmmyyyy(created_at: str) -> str:
     return datetime.now(ALGERIA_TZ).strftime("%d/%m/%Y")
 
 
+def _extract_date_str(text: str) -> str:
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(text or ""))
+    if not m:
+        return ""
+    return f"{int(m.group(1)):02d}/{int(m.group(2)):02d}/{m.group(3)}"
+
+
+def _describe_disbursement(alert_text: str, date_str: str, target_month: int = 0) -> str:
+    """Build a concise Arabic summary of what was disbursed + date for the monthly summary."""
+    norm = _norm_ar(alert_text)
+    mentioned: list[int] = []
+    for m_num, m_name in ALGERIAN_MONTH_DISPLAY.items():
+        if _norm_ar(m_name) in norm:
+            mentioned.append(m_num)
+
+    has_arrears = any(k in norm for k in ("مخلفات", "بقايا", "متاخرات"))
+    has_three_months = any(
+        k in norm for k in ("اشهر ثلاث", "ثلاثه اشهر", "ثلاث اشهر", "3 اشهر", "ثلاثي")
+    )
+
+    if target_month and target_month in mentioned:
+        cur_name = ALGERIAN_MONTH_DISPLAY[target_month]
+        others = [ALGERIAN_MONTH_DISPLAY[m] for m in mentioned if m != target_month]
+        if others:
+            what = f"تم صب منحة {cur_name} ومخلفات ({'/'.join(others)})"
+        elif has_arrears:
+            what = f"تم صب منحة {cur_name} مع المخلفات"
+        else:
+            what = f"تم صب منحة {cur_name}"
+    elif has_three_months:
+        what = "تم صب منحة 3 أشهر"
+    elif mentioned:
+        names = [ALGERIAN_MONTH_DISPLAY[m] for m in mentioned]
+        if has_arrears or len(names) > 1:
+            what = f"تم صب مخلفات ({'/'.join(names)})"
+        else:
+            what = f"تم صب منحة {names[0]}"
+    elif has_arrears:
+        what = "تم صب المخلفات"
+    else:
+        what = "تم الصب"
+
+    return f"{what} بتاريخ {date_str}" if date_str else what
+
+
 def extract_summary_entry(
     alert_text: str,
     created_at: str,
     tracked_labels: list[str],
     fallback_label: str = "",
+    target_month: int = 0,
 ) -> tuple[str, str]:
-    """Extract canonical (location_label, DD/MM/YYYY) from a formatted alert line."""
+    """Extract canonical (location_label, descriptive_disbursement_with_date) from an alert."""
     cleaned = clean_alert_text(alert_text)
     first_line = cleaned.splitlines()[0] if cleaned else ""
     raw_loc = ""
@@ -1150,14 +1196,9 @@ def extract_summary_entry(
                 if len(matches_rev) == 1:
                     canonical = matches_rev[0]
 
-    date_match = re.search(r"\b(\d{1,2}/\d{1,2}/\d{4})\b", cleaned)
-    if date_match:
-        parts = date_match.group(1).split("/")
-        date_str = f"{int(parts[0]):02d}/{int(parts[1]):02d}/{parts[2]}"
-    else:
-        date_str = _format_ddmmyyyy(created_at)
-
-    return canonical, date_str
+    date_str = _extract_date_str(cleaned) or _format_ddmmyyyy(created_at)
+    summary_val = _describe_disbursement(cleaned, date_str, target_month=target_month)
+    return canonical, summary_val
 
 
 def extract_alert_dedup_keys(
@@ -1169,9 +1210,10 @@ def extract_alert_dedup_keys(
     keys: list[str] = []
     norm_loc = _norm_ar(loc_key) if loc_key else ""
     norm_text = _norm_ar(alert_text)
+    pure_date = _extract_date_str(date_str) or date_str
 
-    if norm_loc and date_str:
-        keys.append(f"loc_date:{norm_loc}|{date_str}")
+    if norm_loc and pure_date:
+        keys.append(f"loc_date:{norm_loc}|{pure_date}")
 
     if norm_loc:
         for month_num, month_name in ALGERIAN_MONTH_DISPLAY.items():
@@ -1204,12 +1246,6 @@ def build_summary_message(
     lines: list[str] = [header, ""]
     seen_labels: set[str] = set()
 
-    def _fmt_dou(label: str) -> str:
-        clean = label.strip()
-        if "مديرية الخدمات الجامعية" in clean:
-            return clean
-        return f"مديرية الخدمات الجامعية {clean}"
-
     # 1. All tracked DOU labels from pages.txt (except newly added ones, which go at the bottom)
     for lbl in tracked_labels:
         if not lbl or lbl in seen_labels:
@@ -1219,24 +1255,24 @@ def build_summary_message(
             continue
         if lbl in month_records:
             val = month_records[lbl]
-            icon = "✅" if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", val.strip()) else "⏳"
-            lines.append(f"{icon} {_fmt_dou(lbl)} : {val}")
+            icon = "✅" if _extract_date_str(val) else "⏳"
+            lines.append(f"{icon} {lbl} : {val}")
         else:
-            lines.append(f"⏳ {_fmt_dou(lbl)} : لم تتم بعد")
+            lines.append(f"⏳ {lbl} : لم تتم بعد")
 
     # 2. Any additional disbursed wilayas not listed in pages.txt (e.g., from general pages)
     for lbl, dt in month_records.items():
         if lbl in seen_labels or lbl in new_set:
             continue
         seen_labels.add(lbl)
-        icon = "✅" if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", dt.strip()) else "⏳"
-        lines.append(f"{icon} {_fmt_dou(lbl)} : {dt}")
+        icon = "✅" if _extract_date_str(dt) else "⏳"
+        lines.append(f"{icon} {lbl} : {dt}")
 
     # 3. Newly disbursed wilaya(s) highlighted at the bottom
     if new_ordered:
         lines.append("")
         for lbl in new_ordered:
-            lines.append(f"🆕 {_fmt_dou(lbl)} : {month_records[lbl]}")
+            lines.append(f"🆕 {lbl} : {month_records[lbl]}")
 
     msg = "\n".join(lines).strip()
     if len(msg) > 4000:
@@ -1434,7 +1470,7 @@ def main() -> int:
         latest_keys: list[str] = []
         if month_records:
             def _date_sort_key(dt_str: str) -> tuple[int, int, int]:
-                m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", dt_str.strip())
+                m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", dt_str.strip())
                 if m:
                     return (int(m.group(3)), int(m.group(2)), int(m.group(1)))
                 return (0, 0, 0)
@@ -1746,15 +1782,18 @@ def main() -> int:
                     message = format_alert_message(alert_text)
                     if not message:
                         continue
-                    loc_key, date_str = extract_summary_entry(
+                    loc_key, summary_val = extract_summary_entry(
                         alert_text,
                         created_at,
                         tracked_labels,
                         fallback_label=page_label if (page_entry and not page_entry["always"]) else "",
+                        target_month=target_month,
                     )
-                    dedup_keys = extract_alert_dedup_keys(alert_text, loc_key, date_str)
+                    pure_date = _extract_date_str(summary_val)
+                    prev_pure_date = _extract_date_str(month_records.get(loc_key, "")) if loc_key else ""
+                    dedup_keys = extract_alert_dedup_keys(alert_text, loc_key, pure_date)
                     is_dup_summary = bool(
-                        loc_key and date_str and month_records.get(loc_key) == date_str
+                        loc_key and pure_date and prev_pure_date == pure_date
                     )
                     is_dup_key = any(k in month_alert_key_set for k in dedup_keys)
                     if is_dup_summary or is_dup_key:
@@ -1778,7 +1817,7 @@ def main() -> int:
                             month_alert_key_set.add(k)
                             month_alert_keys.append(k)
                     if loc_key:
-                        month_records[loc_key] = date_str
+                        month_records[loc_key] = summary_val
                         if loc_key not in newly_disbursed_keys:
                             newly_disbursed_keys.append(loc_key)
                     time.sleep(1.0)
