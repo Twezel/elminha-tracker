@@ -416,7 +416,12 @@
     "1732996612173540",
     "1650726363765688",
     "ck_23dd755943792a1d",
-    "1045244211989247"
+    "1045244211989247",
+    "1045247758655559",
+    "1045259825321019",
+    "1045263975320604",
+    "1878331267630888",
+    "1878332974297384"
   ],
   "sent_ids": [
     "1639276861579381",
@@ -495,7 +500,7 @@
     "ck_23dd755943792a1d"
   ],
   "monthly_fetched": {
-    "2026-12": 487
+    "2026-12": 491
   },
   "muted_pages": {
     "2026-12": [
@@ -513,19 +518,7 @@
       "https://www.facebook.com/profile.php?id=61559660045181"
     ]
   },
-  "pending_posts": [
-    {
-      "id": "1045247758655559",
-      "text": "#برنامج_النقل_إتجاه_الحاجب\n\nMay be an image of map and text\n\nMay be an image of ticket stub and text\n\nMay be an image of map, ticket stub and text",
-      "createdAt": "2026-12-31T09:46:12.000Z",
-      "pageUrl": "https://www.facebook.com/profile.php?id=100095110346719",
-      "pageLabel": "بسكرة (شتمة)",
-      "media_urls": [
-        "https://scontent-det1-1.xx.fbcdn.net/v/t39.99422-6/981467488_1598828201985035_1414084410132733250_n.png?stp=dst-jpg_tt6&cstp=mx2048x1536&ctp=p960x960&_nc_cat=106&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=833d8c&_nc_ohc=1xS97zhm_kkQ7kNvwF27JM6&_nc_oc=AdpOedDCwPWG0XOm432MfWimBDgZemZ0sWyoLCLFh4pm_qTHJ3yWn3y8OXMGs8ES6Qo&_nc_zt=14&_nc_ht=scontent-det1-1.xx&_nc_gid=YXzniYizLy-8bXQFTm6k1w&_nc_ss=78389&oh=00_AQZyduEh1uEJLZr18wG_m49JnoibPNwWKoF0JxjrCmsHZA&oe=6B3BE123",
-        "https://scontent-det1-1.xx.fbcdn.net/v/t39.99422-6/982485169_1689433512674385_693852494074925161_n.png?stp=dst-jpg_tt6&cstp=mx2048x1536&ctp=p960x960&_nc_cat=101&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=833d8c&_nc_ohc=kyfpLdVMSYAQ7kNvwF1Eh40&_nc_oc=Adoc6g_-w2_BQIdB9uE4cxcpXwNktWJuicMWS2UEgtTeGQFWTJNLy_TtxIShye1j28g&_nc_zt=14&_nc_ht=scontent-det1-1.xx&_nc_gid=YXzniYizLy-8bXQFTm6k1w&_nc_ss=78389&oh=00_AQb47z1-Fj7WUt36D1QEAlYocE7qzTRP1rnI3KQ-t236XA&oe=6B3BF5FF"
-      ]
-    }
-  ],
+  "pending_posts": [],
   "monthly_summary": {
     "2026-12": {
       "بومرداس": "تم صب منحة نوفمبر بتاريخ 01/12/2026",
@@ -649,5 +642,5 @@
       "text:تلمسان تم صب منحه ديسمبر بتاريخ 31 12 2026"
     ]
   },
-  "updated_at": "2026-12-31T10:01:48.578016+00:00"
+  "updated_at": "2026-12-31T10:16:50.391281+00:00"
 }
